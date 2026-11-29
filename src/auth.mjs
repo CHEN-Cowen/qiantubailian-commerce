@@ -116,12 +116,17 @@ export function makeAccountRecord({ email, password, displayName, at = new Date(
   };
 }
 
-export function makeTenantRecord({ name, accountId, at = new Date() }) {
+/**
+ * V2-W02：新注册租户默认是「个人空间」（只有本人、不开放成员邀请，PRD R02）。
+ * 旧数据没有 workspace_type 时一律按 unknown 处理，不补造个人/店铺归属。
+ */
+export function makeTenantRecord({ name, accountId, workspaceType = 'personal', at = new Date() }) {
   const timestamp = nowIso(at);
   return {
     id: newId('tnt'),
     name,
     status: 'active',
+    workspace_type: workspaceType,
     created_at: timestamp,
     updated_at: timestamp,
     created_by: accountId,

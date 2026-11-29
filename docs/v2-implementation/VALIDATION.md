@@ -1,0 +1,107 @@
+# V2.0 验证记录（VALIDATION）
+
+更新：2026-11-29 12:05。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
+
+## 环境
+| 项 | 值 |
+|---|---|
+| 工作副本 | `E:/游戏/千图百炼/qiantubailian-commerce` |
+| 分支 / HEAD | `product-rebuild-20261107` / `c0e58fa1465082baafd91a438b035ee800221fa7` |
+| OS / Shell | Windows / Git Bash |
+| Node | 托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2） |
+| 依赖 | sharp、qrcode（`npm ci` 已安装）；前端原生 ESM 无打包 |
+| 启动 | `npm start`（`scripts/start.mjs` 读取根 `.env`）；`QTB_DATA_DIR` 可覆盖数据目录 |
+| 数据 | `runtime/data.json` 空初始态（47 表键全空），`runtime/blobs/` 内容寻址 |
+| 默认配置 | `QTB_PROVIDER=mock`、`QTB_PAYMENT_PROVIDER=none`、非生产默认演示身份 → **均为模拟** |
+
+## 基线验证（F0）
+命令：
+```
+node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
+  test/m05.js test/acceptance.js test/home.js test/perception.js test/visual-profile.js
+```
+结果：**128 项，127 pass / 0 fail / 1 skipped，58.4s**。
+性质：模拟 Provider / 模拟支付 / 本地 HTTP 集成；**非真实模型、非真实支付、非生产迁移**。
+全量 `npm test`：本环境未执行（代理沙箱 safe-delete shim 会使全量卡死，属已知环境限制）；结论不得写成「全量通过」，需用户本机补齐。
+
+## V2.0 验证方法与标识
+| 类别 | 做法 | 标识 |
+|---|---|---|
+| 确定性规则（权限、版本、账本、异常码、状态机） | node:test + 真实 HTTP 调用 createApi / 本地起服务 | 模拟（输入可控，结论为真实代码行为） |
+| 界面流程 | 真实 Chrome/CDP 点击走查、截图 | 模拟 Provider；界面行为真实 |
+| 迁移 | 构造 legacy 夹具演练 + 校验/对账脚本 | 模拟数据；本地无存量样本 |
+| 模型能力/成本、真实支付、生产迁移 | 未执行 | **未验证**（见 BLOCKERS.md） |
+
+## 证据位置
+- 基线测试输出：本会话工具执行输出；`runtime/` 下测试产物不入 git。
+- 需求映射与用例结果：`REQUIREMENTS-MATRIX.md`。
+- 决策与冲突：`DECISIONS.md`；外部阻塞：`BLOCKERS.md`；迁移：`MIGRATION.md`。
+- W01 及后续工作包证据：在本文件追加「命令 + 结果 + 真实/模拟 + 证据路径」，并同步 REQUIREMENTS-MATRIX 的 T 状态。
+
+## W01 验证证据（2026-11-29）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 新增验收 | `node --test test/v2-p0-01.js` | **5 项，5 pass / 0 fail**，1.6s | 模拟：本地临时数据目录、真实 HTTP 与真实代码行为 |
+| 受影响回归 | `node --test --test-concurrency=4 test/index.js test/r01.js test/m11.js test/m05.js test/acceptance.js test/e03.js test/r08.js test/r09.js test/fixes.js test/ui-contract.js test/home.js test/visual-profile.js` | **148 项，147 pass / 0 fail / 1 skipped**，114.5s | 模拟；无退化 |
+| 基线（F0） | 见上节 | 128 项，127 pass / 0 fail / 1 skipped | 模拟 |
+
+覆盖范围：R10 全部 13 个异常码注册表；错误体兼容旧字段并新增 code/action/retryable/trace_id/field 且不泄漏堆栈或密钥；七态任务契约与终态不可变；T04 编辑人员/管理员越权负例；HTTP 全站错误出口、`/api/v2/contract` 由服务端裁决角色、客户端自报角色无效、未认证与跨空间（x-tenant-id 指向他人空间）被拒。
+首次执行 `test/v2-p0-01.js` 为 4/5：未认证访问不存在路由实际返回 401（`resolveContext` 先于路由匹配，属正确安全行为）。**修正的是测试用例的错误预期，未放宽任何产品断言**；复测 5/5。
+全量 `npm test` 仍未执行（沙箱限制）；W01 无界面改动故未做浏览器走查；未做真实模型、真实支付或生产迁移验证。
+
+## W02 验证证据（2026-11-29）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 新增验收 | `node --test test/v2-p0-02.js` | **12 项，12 pass / 0 fail**，4.3s | 模拟：本地临时数据目录 + 真实 HTTP/真实代码行为；无真实费用 |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js test/ui-contract.js test/v2-p0-01.js test/v2-p0-02.js test/r01.js test/m11.js test/m12.js test/r12.js test/acceptance.js test/home.js test/fixes.js test/visual-profile.js` | **121 项，120 pass / 0 fail / 1 skipped**，36.5s | 模拟；无退化 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js test/m04.js test/m05.js test/m06.js test/m07.js test/m08.js test/m09.js test/m10.js test/m13.js test/m14.js test/e01.js … test/e07.js` | **159 项，159 pass / 0 fail**，145.8s | 模拟；覆盖发布/版本激活/账本/端到端，无退化 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/r11.js test/ai01.js … test/ai06.js test/perception.js test/visual-strategy.js` | **187 项，187 pass / 0 fail**，52.9s | 模拟；无退化 |
+| 合计 | 三组 | **467 项，466 pass / 0 fail / 1 skipped** | 模拟 |
+
+覆盖范围（真实代码行为，非演示结果）：
+- T02 子集：一个邀请只能被一个账户认领、同一账户重复接受返回同一 member_id、并发由 `store.mutate` 串行保证。**游客会话双账户抢认领/迁移与清理并发仍未验证**（P0-06）。
+- T03：跨空间读取/撤销邀请被拒且按不存在处理，不泄漏邀请存在性；明文凭证不出现在错误体或列表。
+- T04（HTTP 级）：编辑人员直接发布/改角色/购包/邀请全部 403；管理员可邀请编辑但不能任免管理员、不能提升自己、账务默认拒绝；店主不被叠加层误伤。
+- T16：撤权后旧页面读写/下载/契约端点全部 403；会话已切换到店铺空间时即时撤销返回 401 SESSION_INVALID；店铺项目资产与成员记录保留，店主会话不受影响。
+- 邀请生命周期：凭证只存 sha256 哈希（读 `data.json` 验证明文不落盘）、过期/撤销不可接受、目标邮箱绑定、接受时重新验邀请人权限与空间类型、个人空间不开放邀请、升级需二次确认。
+- principal 统一：session 模式成员必须是真实 account_id（自由串 422）；旧数据缺 `workspace_type` 判 unknown 不补造。
+
+首跑 8/12 → 二跑 10/12 → 三跑 12/12。四次失败的处理如实记录：
+1. 幂等接受分支未显式返回 `member: null` → **修实现**。
+2. 「管理员不可提升自己」被泛化 `MEMBER_MANAGE_FORBIDDEN` 提前盖住 → **规则前置**并覆盖「非店主变更自己角色」全部情形。
+3. **真实既有缺陷**：`actionForRoute` 的 `version:activate` 判断位错误（`fourth` vs `fifth`），导致发布/采用接口长期只受 `run:read` 保护、三角色闸口形同虚设 → **修实现**（DECISIONS X07），非放宽测试。
+4. T16 把「请求头临时跨空间」与「会话所属空间」混同 → **按两条真实路径重写测试**；跨空间请求头路径保留既有 `TENANT_FORBIDDEN` 契约码（`test/r01.js:180` 有断言，不能改），新增会话切换路径验证会话撤销（DECISIONS X08）。**没有删除或降低关键断言**。
+
+未验证：全量 `npm test`（沙箱限制）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实模型、真实支付、生产迁移、店主转让完整流程、店铺席位上限（待冻结 V04）。
+
+## W03 验证证据（2026-11-29）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 语法与导入 | `node --check` 9 个改动模块 + `node -e "import('./src/api.mjs')"` | 全部通过 | 静态检查 |
+| 新增验收 | `node --test test/v2-p0-03.js` | **10 项，10 pass / 0 fail**，4.5s | 模拟：本地临时数据目录 + 真实 HTTP/真实代码行为；session 模式真实账户；无真实费用 |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js test/ui-contract.js test/v2-p0-01.js test/v2-p0-02.js test/v2-p0-03.js test/r01.js test/m11.js test/m12.js test/r12.js test/acceptance.js test/home.js test/fixes.js test/visual-profile.js` | **131 项，130 pass / 0 fail / 1 skipped**，37.3s | 模拟；无退化 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js … test/e07.js`（17 文件） | **159 项，159 pass / 0 fail**，142.4s | 模拟；覆盖 legacy 版本链/账本/端到端，无退化 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/visual-strategy.js`（18 文件） | **187 项，187 pass / 0 fail**，38.4s | 模拟；无退化 |
+| 合计 | 三组 | **477 项，476 pass / 0 fail / 1 skipped** | 模拟 |
+
+覆盖范围（真实代码行为，非演示结果）：
+- **T05**：SKU-A 全继承 / SKU-B 覆盖材质；改 SPU 材质后 A 解析到新 SPU（`spu_version=2`、source_level=spu），B 保留自有值并列 `check_items`；发布为两个 SKU 各建新固化快照；**发布前后 `truth_versions`/`sku_profiles`/`specs`/`image_dependencies`/`runs`/`change_orders` 六张 legacy 表记录数不变**；旧快照 HTTP 读取逐字段相同且 `immutable:true`。
+- **T06**：两张基于同一 `base_version=1` 的变更单并发发布，`Promise.all` 结果恰为 `[201, 409]`，409 带 `current_version/expected_version/diff` 与统一错误契约 `action/trace_id`；重复发布返回 200 幂等且 `published_version_id` 相同；`spu_versions` 只新增一条。
+- **恢复**：旧版本 → 新变更单（kind=restore、base=当前 head、restored_from）→ 重新检查与发布 → 新版本 ID ≠ 旧 ID，版本序列 `[1,2,3]` 保留中间历史，旧快照不变。
+- **R03 领域**：三态规范化、恢复继承留痕、省略字段不静默覆盖、sku_code 唯一、有效值来源层级与稳定哈希、固化快照不随新 SPU 变化、SPU 影响预览。
+- **R04 领域**：四态迁移与非法拒绝、AI `passed` 必须报告引用、unavailable/failed 恒 `not_passed`、人工复核理由与角色闸口、检查通过不自动发布、冲突带差异、恢复计划、软删除/依赖保护。
+- **T03/T04 HTTP 负例**：未认证 401；跨空间 `x-tenant-id` 拒绝；升级 shop 后邀请编辑人员加入，编辑人员发布 403（`REQUIRES_REVIEW`）、起草变更单 201；AI 自报通过 422、无人工复核 409、理由不足 422。
+- **归档与事件**：物理删除 409 `VERSION_HAS_DEPENDENTS` 并给出软删除端点；软删除后版本仍可查；影响事件结算为 failed 时 `state.impact_status='analysis_failed'`；重复结算 409。
+
+首跑 5/10 → 二跑 9/10 → 三跑 9/10 → 四跑 10/10。失败处理如实记录：
+1. **真实实现缺陷**：`catalogAt` 用 `const` 定义在 `createApi` 后段 `return` 之后，函数声明可提升但 const 不初始化，5 个 HTTP 用例全部 500 (`Cannot access 'catalogAt' before initialization`) → **修实现**为函数声明并写明原因注释，非放宽测试。
+2. 第 9 项在已 `checking` 状态重复 `submit` → 409（状态机正确行为）→ 修测试脚手架增 `skipSubmit`。
+3. 编辑人员起草请求未带 `x-tenant-id` 落到自己租户 → 404（隔离正确）→ 修测试补店铺空间头。
+**没有删除或降低关键断言**；所有修正均为实现缺陷或测试脚手架错误。
+
+未验证：全量 `npm test`（沙箱限制）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实模型/真实 AI 检查（测试用 `unavailable`+人工复核；`aiPassed` 分支的 `report_ref` 为模拟引用）、真实支付、生产迁移、影响分析事件的真实异步消费与重跑、归档解除、V2 与 legacy 商品模型统一（P0-09）。
+
+## 纪律
+- 现有测试失败须区分历史问题与本次回归，记录依据；**不得删除测试、降低关键断言或仅更新快照掩盖失败**。
+- 测试替身通过 ≠ 生成质量通过；界面存在 ≠ 功能可用。
+- 未验证项写「未验证」，部分完成写「部分完成」；关键权限、原图保护、历史版本、扣费、支付、迁移未解决前不得声称可生产上线。

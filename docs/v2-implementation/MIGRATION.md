@@ -1,0 +1,70 @@
+# V2.0 迁移与兼容（MIGRATION）
+
+更新：2026-11-29 12:05。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
+依据：`../../../outputs/千图百炼V2.0-产品与开发规格/03-技术架构与数据迁移设计.md` 第 7 节；用户第五节第 14 条、第八节安全与迁移。
+
+## 当前数据状态（F03 盘点）
+- `runtime/data.json`：`schema_version: 1`，47 个表键全部为空对象（`{}`），**本地无存量商品/作品/订单/余额/文件记录**。
+- `runtime/blobs/`、`runtime/demo-data/`、`runtime/ai-refs/` 等目录存在；`runtime/` 已被 `.gitignore` 排除，不入 git。
+- 缺 `visual_profiles` 键，`src/store.mjs:71-83` 的 `normalize()` 会按空表补齐，不 bump schema_version。
+- 结论：**本地无真实存量样本**；迁移演练只能使用构造的 legacy 夹具，必须标注为模拟。生产迁移的数据盘点、备份、切换与回滚均需独立授权（B04）。
+
+## 映射原则（不补造历史事实）
+| 旧结构 | V2 目标 | 保留规则 |
+|---|---|---|
+| `accounts`/`tenants`/`members` | 账户 / 工作区 / 成员 | 有证据才判个人/店铺；未知进隔离队列，不默认合并 |
+| `projects`/`truth_versions`/`sku_profiles` | 商品 / SPU / SKU / 有效快照 | project 不必等于真实 SPU；无法归组先一项目一 SPU |
+| `assets`/blobs | 商家素材 或 内容版本 | 按原始来源判定；**AI 生成不得当实拍**；未知来源标 unknown |
+| `runs`/`specs`/`generation_records`/`quality_reports` | 任务 / 尝试 / 审核 / 依赖 | 保留原始记录与 legacy_id，不补造缺失版本或模型参数 |
+| `image_dependencies`/`change_orders` | 新依赖与变更单 | 原依据缺失标 `legacy_unresolved`，不绑当前最新版冒充历史 |
+| `credit_accounts`/`credit_lots`/`credit_entries`/`credit_reservations` | 按原单位的历史余额 + 新账本 | **旧「成品/任务额度」不得直接当创作点或高清次数**；兑换比率未确认时保留 `legacy_unit` 与兼容消费路径，禁止清零 |
+| `billing_orders`/`payment_events`/`exports` | 历史订单/支付/交付授权 | 区分演示订单与真实付款，保留已购权益 |
+
+缺失历史事实版本的任务建立**只读 legacy 快照**，字段标未知并保留原始证据；无法确认租户的文件不发给任一新账户。
+
+## W02 已落地的增量兼容（代码级，非生产迁移）
+| 变更 | 兼容处理 | 证据 |
+|---|---|---|
+| 新增 `invitations` 表 | `src/store.mjs` TABLES/EMPTY_DATA 增加；`normalize()` 对旧数据缺表按空表补齐，**不 bump schema_version**，旧 data.json 可直接打开 | `test/v2-p0-02.js` 读临时目录 data.json 验证 |
+| `tenant.workspace_type` | 新注册默认 `personal`；旧记录缺字段时 `workspaceTypeOf()` 返回 `unknown`，**不补造个人/店铺归属**；升级端点对 unknown 返回 `WORKSPACE_TYPE_UNKNOWN` 要求先核对存量归属 | `src/v2/identity.mjs`、`test/v2-p0-02.js` 单元测试 |
+| `member.v2_role` / `account_id` | 新成员写显式三角色 + `account_id`；旧成员无这些字段时 `resolveV2Role()` 回落到四角色别名（owner→shop_owner、reviewer→admin、editor→editor、viewer→viewer），`listV2Members` 标 `legacy_unresolved`/`legacy` | `src/v2/identity.mjs`、`src/api.mjs` listV2MembersRoute；r01/m11/m12/r12 回归通过 |
+| 四角色 `PERMISSIONS` | **未改写**；V2 裁决作为 session 模式的叠加层，demo 身份保留历史行为 | 三组回归 467 项 / 0 fail |
+| `billing/wechat/notify` 死分支 | 删除不可达重复分支；保留支付回调前置验签入口，行为不变 | 回归中支付相关测试通过 |
+
+## W03 已落地的增量兼容（代码级，非生产迁移）
+| 变更 | 兼容处理 | 证据 |
+|---|---|---|
+| 新增 6 张表 `spu_versions`/`sku_overrides`/`sku_effective_snapshots`/`change_orders_v2`/`published_versions`/`catalog_events` | `src/store.mjs` TABLES/EMPTY_DATA 增加；`normalize()` 对旧数据缺表按空表补齐，**不 bump schema_version**，旧 data.json 可直接打开 | `test/v2-p0-03.js` 读临时目录 data.json 与 477 项回归 |
+| legacy 商品链保持只读 | V2 发布**不写** `truth_versions`/`sku_profiles`/`specs`/`image_dependencies`/`runs`/`change_orders`；`serializeProject` 未改动，`ui-contract` 断言不受影响 | T05 HTTP 用例逐表比对发布前后记录数；三组回归无退化 |
+| E03 `change_orders` 与 V2 `change_orders_v2` 并存 | 不复用同名表、不改写 E03 八态状态机；新表独立，避免混淆历史变更单 | `test/e03.js` 等 legacy 回归通过 |
+| `sku_head_version` 可见性 | 不改 legacy 序列化，改由 `/api/v2/catalog/projects/:id/state` 暴露 V2 head 与快照 | `test/v2-p0-03.js` state 断言 |
+| 商品档案初始化 | bootstrap 幂等；初始化发布版本的 `change_order_id=null`，**不伪造审批历史**；旧数据无 V2 档案时访问变更单返回 `CATALOG_NOT_BOOTSTRAPPED` | `test/v2-p0-03.js` bootstrap 与错误码断言 |
+
+**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 P0-09 / W06 与发布前条件）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射仍未执行**（需先决定存量归属 V06，再在演练中把 legacy 事实/SKU/变更单映射进新表并保留原始依据，禁止补造历史版本）。
+
+## 执行顺序（03 文档 7.2）
+1. 只读盘点运行路径、数据/文件数量、哈希、租户、余额、订单状态、运行任务与配置 → 保留源备份与清单。
+2. 编写版本化迁移与**反向兼容读取**；复制脱敏快照在隔离环境演练。顺序：身份/空间映射 → 商品与素材 → 快照/任务/内容 → 账本与订单。
+3. 每批写映射与 checkpoint，重复执行结果一致；非法引用、未知归属、金额不平衡单列报告，不吞错误。
+4. 校验逐空间数量、文件哈希、版本引用闭合、任务与订单关联、各原始单位余额及已购权限；财务逐笔可解释，差异不得以「迁移调整」无依据抹平。
+5. 灰度读新库、双读比较；短期写冻结/排空任务后做增量；支付 webhook 写入持久接收队列，切换后去重处理。
+6. 切换前记录最后事件号与备份点；保留旧库只读与兼容路由。观察窗与回滚时限由演练后确定。
+
+## 回滚
+- 切换前失败：停迁移，保留新旧映射重跑，旧系统继续。
+- 切换后尚无新写：可回原入口并恢复队列处理。
+- 切换后已有新订单/任务/权益写：**禁止简单恢复旧备份**；先暂停新写与发放，导出切换后增量，按唯一 ID 回放/补偿或保留新账本路由，核对订单与余额后才回切；不具备安全反向兼容时优先修复前进。
+
+## 命令占位（待实现，当前为空）
+```
+# 演练（模拟夹具，不触碰 runtime/data.json 生产数据）
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --plan
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --apply --batch <id>
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --verify
+```
+以上脚本本轮尚未创建；创建后在此登记实际命令、映射表、校验输出与证据位置。`scripts/v2-migrate.mjs` 属 W/P0-09 范围。
+
+## 兼容与回退约束
+- 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
+- 切换后有新写入时，回滚必须保留增量资产与财务记录。
+- 所有迁移步骤先备份、演练、校验、对账，再准备切换；**生产动作为未授权项**。

@@ -340,4 +340,44 @@ export const api = {
       `/api/runs/${encodeURIComponent(runId)}/deliverables/${encodeURIComponent(deliverableId)}/dependencies/${encoded}?${query}`,
       { method: 'DELETE' });
   },
+  // V2-W02：空间、邀请与成员。凭证只在创建响应返回一次；接受邀请不切换当前空间。
+  v2Workspace: () => call('/api/v2/workspace'),
+  upgradeV2Workspace: () => call('/api/v2/workspace', { method: 'POST', json: { confirm: true } }),
+  listInvitations: () => call('/api/v2/invitations'),
+  createInvitation: body => call('/api/v2/invitations', { method: 'POST', json: body }),
+  revokeInvitation: invitationId => call(
+    `/api/v2/invitations/${encodeURIComponent(invitationId)}/revoke`, { method: 'POST', json: {} }),
+  acceptInvitation: (invitationId, token) => call(
+    `/api/v2/invitations/${encodeURIComponent(invitationId)}/accept`, { method: 'POST', json: { token } }),
+  listV2Members: () => call('/api/v2/members'),
+  upsertV2Member: body => call('/api/v2/members', { method: 'POST', json: body }),
+  removeV2Member: accountId => call(`/api/v2/members/${encodeURIComponent(accountId)}`, { method: 'DELETE' }),
+  // V2-W03：SPU/SKU 商品档案、四态变更单、发布与恢复。凭证与 CSRF 由 call 统一处理。
+  v2CatalogState: projectId => call(`/api/v2/catalog/projects/${encodeURIComponent(projectId)}/state`),
+  v2BootstrapCatalog: (projectId, body) => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/bootstrap`, { method: 'POST', json: body }),
+  v2CatalogVersions: projectId => call(`/api/v2/catalog/projects/${encodeURIComponent(projectId)}/versions`),
+  v2CreateChangeOrder: (projectId, body) => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/change-orders`, { method: 'POST', json: body }),
+  v2ListChangeOrders: projectId => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/change-orders`),
+  v2GetChangeOrder: orderId => call(`/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}`),
+  v2SubmitChangeOrderCheck: orderId => call(
+    `/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}/submit`, { method: 'POST', json: {} }),
+  v2CheckChangeOrder: (orderId, body) => call(
+    `/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}/check`, { method: 'POST', json: body }),
+  v2RejectChangeOrder: (orderId, reason) => call(
+    `/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}/reject`, { method: 'POST', json: { reason } }),
+  v2CancelChangeOrder: orderId => call(
+    `/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}/cancel`, { method: 'POST', json: {} }),
+  v2PublishChangeOrder: orderId => call(
+    `/api/v2/catalog/change-orders/${encodeURIComponent(orderId)}/publish`, { method: 'POST', json: {} }),
+  v2RestoreCatalogVersion: (projectId, version) => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/restore`, { method: 'POST', json: { version } }),
+  v2CatalogSnapshot: snapshotId => call(`/api/v2/catalog/snapshots/${encodeURIComponent(snapshotId)}`),
+  v2ArchiveCatalogVersion: (projectId, version, reason) => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/archive`,
+    { method: 'POST', json: { reason } }),
+  v2SettleCatalogEvent: (eventId, body) => call(
+    `/api/v2/catalog/events/${encodeURIComponent(eventId)}/settle`, { method: 'POST', json: body }),
 };

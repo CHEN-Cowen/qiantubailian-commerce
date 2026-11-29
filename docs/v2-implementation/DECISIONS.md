@@ -1,0 +1,47 @@
+# V2.0 决策登记（DECISIONS）
+
+更新：2026-11-29 12:05。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
+优先级（用户 2026-11-29 指令 + 01 文档第 2 节）：当前用户明确指令 > 已确认决策 C > 已评审业务规则 > 暂定设计 A；待验证 V 必须有证据，不得改写为已确认。
+
+## 本轮授权与流程决策
+| ID | 决策 | 依据 | 影响 |
+|---|---|---|---|
+| D01 | 本轮自主范围＝本地代码/依赖/测试环境/迁移脚本与演练/支付测试（不产生真实费用）/运行说明与验收记录 | 用户长指令第三节 | 不因未授权动作停止其他开发 |
+| D02 | 推送远端、生产部署/数据、真实支付退款采购、收费模型真实调用**均需另行授权** | 用户长指令第三节 + 项目分阶段约束 B | 每阶段完成的 commit+push 逐次询问；本轮不推送 |
+| D03 | 用户「持续推进、一般实现选择自行判断不需逐步确认」覆盖此前「每阶段开始需单独授权」；但授权不延伸到提交推送 | 用户当前明确指令优先 | 连续推进工作包，不逐包停等；提交推送仍停等 |
+| D04 | 所有操作与命令持续即时落盘项目 memory，并在 `docs/v2-implementation/` 维护断点 | 用户前置约束 A + 长指令第九节 | 上下文切换前先更新 PROGRESS |
+
+## 需求与技术决策
+| ID | 决策 | 依据 | 状态 |
+|---|---|---|---|
+| D05 | 采用增量改造，不整体重写：复用现有 Node ESM + JSON/blob 持久化、认证/CSRF/租户隔离、额度账本、版本链、依赖图 | 03 文档第 1 节「沿用前端与 Node 领域逻辑」+ 用户第四节「优先复用通过验证的领域规则」 | 已定 |
+| D06 | 技术文档中的 PostgreSQL/对象存储/事务数据库为**设计建议**，当前保持单进程 JSON 持久化；理由：本地基线无存量数据、避免引入未经验证的部署依赖；影响：并发/多进程事务边界未达生产要求，须在 P0-04 与迁移演练中显式标注为待补 | 用户第二节「可基于现有项目提出更简单且满足要求的实现」 | 已定，风险登记于 BLOCKERS.md |
+| D07 | `tenant_id` 保留为现有隔离主键，V2 的 `workspace_id` 作为**新增统一别名层**逐步引入，不批量改写 48 张表 | 盘点：全仓 0 命中 workspace_id，改写风险高于收益 | 暂定设计，需 W02 复核 |
+| D08 | A01「三轮＝初稿后最多三轮」保持**可配置规则**，不硬编码为不可变常量；标记「待冻结」 | 用户第五节第 9 条 + 00 文档「优先待冻结」 | 暂定，未冒充已确认 |
+| D09 | Dream 2.0 ¥0.20/次、旧 59/199/599 与 49/199/499 等价格均不移植为 V2.0 正式价格；套餐含量/有效期/兑换比率一律待 V03/V08 冻结 | C13 + 用户第五节第 13 条 + 01 文档第 4 节 | 已定 |
+| D10 | 缺失的历史版本、资产来源、旧余额兑换依据标为 unknown / legacy_unresolved，不补造历史事实 | 用户第五节第 14 条 + 03 文档 7.1 | 已定 |
+| D11 | W01 采用「新增契约模块 + 全站错误出口接入 + 只读契约端点」，**不改**既有 `PERMISSIONS` 与 `requireAction`。理由：直接收紧现有 editor 的 `version:activate`/`quality:review` 会破坏已验证的历史流程；且 `members.actor_id` 自由串、bootstrap owner、租户上下文多源三个坑需与邀请流程一起解决。影响：三角色矩阵在 W01 是权威判定来源，但**尚未成为现有写接口的强制闸口**，R02/T04 只能记为部分完成；W02 必须完成接入并补 HTTP 级 T04 负例 | 用户第二节「增量改造、记录理由与影响」+ 盘点坑 1–3 | 已定，W02 已闭环 |
+| D12 | W02 采用**增量叠加、只收紧不放宽**：`requireAction` 仅在 `session` 模式对明确映射的敏感 action（version:activate→publish_and_adopt、billing:manage→billing_and_refund）叠加 `decideV2` 裁决；有条件的 mode（submit_review/draft/granted_by_owner/default_no）一律不算允许。demo 四角色与 `x-actor-id` 保留为**测试替身**，明确不构成正式能力；未映射 action 沿用历史判定。理由：一次性全局收紧会破坏 r01/m11/m12/r12 已验证回归，且 PRD R01 要求演示与真实体验明确分开。影响：正式会话链路满足 T04，legacy `/api/members` 的 member:manage 仍是四角色判定（但新增成员强制真实 account_id） | 用户第四节「优先复用/增量改造」+ 第五节不变量 2 + D11/X02 | 已定；「非全站收口」如实登记为限制 |
+| D13 | `POST /api/v2/invitations/:id/accept` 必须前置到 `resolveContext` 之前：受邀者按定义不是该空间成员，走统一成员复核会被正确拦截。该路由**不使用 demo 身份**，自备 `findSession` + account active + `assertSameOrigin` + `assertCsrf`，凭证（sha256 哈希比对）与登录邮箱绑定后才在同一 `store.mutate` 事务内跨空间写入成员；不自动切换会话所属空间。理由：PRD R02「不以拿到链接即入店」「接受时重新验权限/席位」；串行 mutate 保证一邀请只被一账户认领与幂等 | PRD R02 + 03 文档 invitations 表设计 + X05「不得复制鉴权旁路」 | 已定，见 X05 |
+| D14 | 新增 `invitations` 表、`tenant.workspace_type`（新注册默认 personal，旧数据缺字段→unknown 不补造）、`member.v2_role`（新成员写显式三角色，`role` 保留四角色兼容值以免 `resolveRole` 判 null）。`R10` 十三码注册表不扩容，W02 业务码独立登记于 `IDENTITY_ERROR_CATALOG` 并接入 `lookupErrorCode`。理由：保持旧数据兼容、不破坏 W01 对键集合的断言 | 用户第五节第 14 条 + 03 文档 7.1 + D10 | 已定 |
+| D15 | 个人空间→店铺空间升级为**显式二次确认**（`confirm: true`）且仅店主可执行，升级后不可回退。理由：会开放成员邀请，属权限边界变化（用户第二节要求明确决定后再执行权限扩大相关动作）；由用户主动调用而非静默推断 | 用户第二节 + PRD R02「个人空间首期不开放成员邀请」 | 已定；有效期 7 天与席位上限仍属待冻结 A02/V04 |
+| D16 | W03 采用**独立 V2 商品档案**：新增 `spu_versions`/`sku_overrides`/`sku_effective_snapshots`/`change_orders_v2`/`published_versions`/`catalog_events` 六张表与 `/api/v2/catalog/*` 端点，**不改写** legacy `truth_versions`/`sku_profiles`/`specs`/`image_dependencies`/`runs`，也不改 `serializeProject`。理由：往 `skus[]` 塞 inherit 会同时冲击 `diffSkuProfiles`、E04 结构核对、E06 说明图 stale 判定与 `compileDependencies` 的 sku 命中；且 legacy 链是历史任务依据（m03/m04/e02/e03 已验证）。影响：历史任务依据天然不受 V2 发布影响（T05 有 HTTP 证据），但**商品模型两套语义并存**，统一属 P0-09 迁移，R03/R04 只能记为部分完成 | 用户第二节「可提出更简单实现并记录理由与影响」+ 04 文档 P0-02 + 盘点坑 1/3 | 已定；限制见 X10 |
+| D17 | R03 语义：可继承字段白名单 `name/category/material/packaging/selling_points`；SKU 独有 `sku_code/label/color/size`（sku_code 大小写不敏感唯一）。每字段显式 `inherit/override/empty` 三态；**省略字段保持原状**（禁止静默覆盖），`inherit` 是显式「恢复继承」并留痕，`empty` 是显式空值（与继承不同）。有效值由明确 SPU 版本 + SKU 版本解析为「值 + 来源层级 + 确认状态 + 证据 + 版本 + hash」并固化不可改快照；SPU 发布为每个 SKU 建立新有效上下文，覆盖 SKU 保留自有值并列入需检查项 | PRD R03 / C03 + 03 文档 4.2 表设计 | 已定，`test/v2-p0-03.js` 10/10 |
+| D18 | R04 语义：变更单四态 `draft→checking→pending_confirmation→published`（+cancelled/reject 回草稿）；**允许多张草稿并存**，由发布时乐观锁裁决（不采用「单未完成单互斥」掩盖并发，否则 T06 无法成立）；冲突返回字段级差异；发布在单个 `store.mutate` 内提交新版本/快照/指针/审计与影响事件，`version_published` 为 done、`impact_analysis_requested` 为 pending（异步处理不改变已发布事实）。恢复生成**新变更单草稿**而非改写历史，发布后产生新版本 ID。AI 检查 `passed` 必须带 `report_ref`，不可用/失败恒 `not_passed` 且需店主/管理员有理由人工复核，检查通过只到待确认、**不自动发布**。归档为软删除，有依赖禁止物理删除 | PRD R04 / C04 + 04 文档 T06 + 03 文档 4.2 | 已定；异步 worker 与解除归档未实现，见 X12 |
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X01 | `test/r01.js`–`r12.js`、`docs/commercialization/验收记录/R01.md`–`R04.md` 是 V1.0 商业化编号，与 V2.0 PRD 的 R01–R12 **同名不同义** | 若按文件名对应会错误宣称需求已实现 | 全部矩阵以 02-PRD 正文编号为准，本记录显式标注；不改动历史文件 |
+| X02 | 现有 `ROLES = owner/editor/reviewer/viewer`（`src/m11.mjs:32`）与 PRD R02 三角色（店主/管理员/编辑人员）不一致；现有 editor 拥有 `version:activate`、`quality:review` 等发布类权限 | 直接收紧会破坏既有测试与历史流程 | W01 先建立三角色**权威判定模块与契约端点**；接入现有 `requireAction` 放到 W02，与邀请流程、principal 统一一起做，避免盘点指出的三个坑 |
+| X03 | README 声明「300 项全量回归」，当前 package.json test 清单为 50+ 文件；本环境全量 npm test 在代理沙箱会因 safe-delete shim 卡死 | 不能宣称全量通过 | 基线跑受影响子集并如实标注（见 VALIDATION.md）；全量由用户本机补齐 |
+| X04 | `README.md` 中分支 `feat/commerce-commercialization` 与当前实际分支 `product-rebuild-20261107` 不一致 | 运行说明误导 | 本轮更新运行说明时以实际分支为准；不改写历史 README 结论 |
+| X05 | `POST /api/billing/wechat/notify` 在 dispatch 入口以 `ctx=null` 前置旁路，billing 分支内同路径分支不可达（死代码） | 新增端点若复制此模式会绕过统一鉴权/CSRF | W01 契约端点走正常 `dispatch` → `resolveContext` → `actionForRoute`；**W02 已删除 billing 分支内不可达死分支**，保留支付回调前置旁路并写明「验签是第一闸口、不可复制」；接受邀请的前置路由按 D13 自备完整会话/CSRF 校验，不是旁路复制 |
+| X06 | `runtime/data.json` 为空初始态，无存量商品/订单/余额；03 文档迁移设计假设存在存量 | 迁移演练无真实样本 | MIGRATION.md 记录「本地无存量样本」，演练使用构造的 legacy 夹具并明确标注为模拟；生产迁移仍为未授权动作 |
+| X07 | **`actionForRoute` 既有缺陷**：`runs` 分支原判断 `fourth === 'activate'`，但 URL `/runs/:runId/versions/:versionId/activate` 中 fourth 是版本 ID、fifth 才是 `activate`，条件永不命中 | 发布/采用接口长期只受 `run:read` 保护，V2 的 `publish_and_adopt` 闸口形同虚设 | W02 修正为 `fifth === 'activate'`；这是真实缺陷修复，不是测试放宽。受影响回归（m08/m13/m14/e03/e04 等 activate 流程）159 项全通过 |
+| X08 | 撤权后两种访问路径返回不同的既有错误码：用 `x-tenant-id` 临时跨空间时命中 `TENANT_FORBIDDEN`（`test/r01.js:180` 有契约断言），会话本属于该空间时命中 `PERMISSION_REVOKED` | 若强行统一为单一码会破坏既有隔离契约 | W02 保留两者，均属 403 拒绝；T16 测试如实接受两个等价拒绝码并注明依据，同时另验证「会话已切到店铺」路径由 `revokeSessionsForMember` 即时撤销返回 401 SESSION_INVALID |
+| X09 | 一次成员变更同时可能对应「邀请编辑」或「任免管理员」，与 `actionForRoute` 的单一 action 粒度冲突 | 粗粒度映射到 `member:manage` 会误挡合法管理员或误放编辑人员 | `member:manage` 不进叠加表，由 `/api/v2/members` 端点按目标角色显式调用 `requireV2Operation` / `planV2MemberChange`；domain 层 `planV2MemberChange` 前置「管理员不可提升自己」独立规则，避免被泛化 FORBIDDEN 盖住 |
+| X10 | 03 文档按单套 `spu_versions/sku_versions/change_orders/product_context_snapshots` 设计，现有代码却是 `truth_versions/sku_profiles/change_orders(E03)` 两条并行链 + E03 八态变更单 | 直接按文档重命名/合并会改写历史任务依据与已验证回归 | W03 建独立 V2 表与端点（D16），legacy 保留只读；T05 用「发布前后 legacy 六张表记录数不变 + 旧快照逐字段不变」证明依据未受影响。**统一映射未执行，列为 P0-09 迁移与待决定项，不宣称已统一** |
+| X11 | E03 `change_orders` 已占用表名且状态机为 8 态（创建即 confirmed），与 R04 四态同名不同义 | 复用同名表会混淆历史变更单与新变更单，且状态语义冲突 | 新建 `change_orders_v2` 表与 `src/v2/change-order-v2.mjs`；在 REQUIREMENTS-MATRIX 明示两套并存，不改写 E03 及其 e03 回归 |
+| X12 | PRD R04 要求「事件异步处理」，但当前无 worker/outbox（W04 范围），且 `serializeProject` 不暴露 `sku_head_version` | 不能把「写了 pending 事件」冒充异步处理已实现 | W03 只落事件状态 + `settle` 端点，验证「不改变已发布事实 / 失败显示待恢复」；真实异步消费与重跑列为 W04/P0-07；`sku_head_version` 由 `/api/v2/catalog/projects/:id/state` 暴露，不改 `serializeProject`（避免破坏 ui-contract 断言） |
+
+## 待冻结（不自行改写为已确认）
+A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/限额与店铺席位上限（W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。

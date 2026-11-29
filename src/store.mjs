@@ -46,6 +46,12 @@ const TABLES = Object.freeze([
   'revision_plans',
   // M-V4：三级视觉偏好画像（品牌/商品/任务；逐字段带来源标记，主键 `${level}:${scopeId}`）
   'visual_profiles',
+  // V2-W02：店铺邀请（凭证只存哈希，绑定目标邮箱/角色/过期；旧数据缺表按空表迁移）
+  'invitations',
+  // V2-W03：商品档案（SPU/SKU 继承覆盖、固化有效值快照、四态变更单、已发布版本、审计与影响事件）
+  // 与 legacy truth_versions/sku_profiles/change_orders 并存，不改写历史任务依据。
+  'spu_versions', 'sku_overrides', 'sku_effective_snapshots',
+  'change_orders_v2', 'published_versions', 'catalog_events',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -66,6 +72,9 @@ const EMPTY_DATA = () => ({
   explainers: {},
   revision_plans: {},
   visual_profiles: {},
+  invitations: {},
+  spu_versions: {}, sku_overrides: {}, sku_effective_snapshots: {},
+  change_orders_v2: {}, published_versions: {}, catalog_events: {},
 });
 
 function normalize(raw) {

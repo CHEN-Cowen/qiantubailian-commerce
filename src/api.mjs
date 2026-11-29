@@ -4,6 +4,30 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ApiError, toApiError } from './errors.mjs';
 import {
+  buildErrorBody, ERROR_CATALOG, TASK_STATES, TASK_STAGES, TASK_TRANSITIONS,
+  CANCEL_FLAG, RECONCILE_FLAG, lookupErrorCode,
+} from './v2/error-contract.mjs';
+import {
+  V2_ROLES, ROLE_ALIASES, V2_OPERATIONS, V2_OPERATION_LABELS,
+  normalizeV2Role, decideV2, v2RoleMatrix,
+} from './v2/role-contract.mjs';
+import {
+  INVITATION_DEFAULT_TTL_MS, INVITATION_MIN_TTL_MS, V2_ROLE_TO_LEGACY,
+  workspaceTypeOf, resolveV2Role, principalOf, checkAccountPrincipal,
+  makeInvitation, invitationStatus, invitationView, validateInvitationCreate,
+  planInvitationAccept, planV2MemberChange, revokeSessionsForMember, v2OperationForAction,
+} from './v2/identity.mjs';
+import {
+  INHERITABLE_FIELDS, HASH_ALGORITHM, catalogHash,
+  normalizeSpuFields, normalizeSkuFields, normalizeSkuOnly,
+  validateSkuCode, skuCodeKey, duplicateSkuCodes,
+  previewSpuChange, resolveEffective, makeSnapshotRecord,
+} from './v2/spu-sku.mjs';
+import {
+  CHANGE_ORDER_STATES, canTransition, evaluateCheck, planPublish,
+  planRestore, planArchive, presentChangeOrder,
+} from './v2/change-order-v2.mjs';
+import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
   normalizeEmail, parseCookies, pruneAuthState, recordAuthFailure, revokeSession, sessionCookie,
@@ -161,10 +185,13 @@ export function createApi({
   sessionTtlMs = SESSION_TTL_MS,
   secureCookies = false,
   emailRecoveryConfigured = false,
+  // V2-W02：邀请有效期可由宿主配置；店铺邀请过期策略当前仍属待冻结项 A02。
+  invitationTtlMs = INVITATION_DEFAULT_TTL_MS,
 } = {}) {
   if (!store) throw new Error('API 缺少存储实例');
   if (!Array.isArray(allowedTenants) || allowedTenants.length === 0) throw new Error('API 租户配置无效');
   if (!Number.isInteger(initialCredits) || initialCredits < 0) throw new Error('初始额度配置无效');
+  if (!Number.isInteger(invitationTtlMs) || invitationTtlMs < INVITATION_MIN_TTL_MS) throw new Error('邀请有效期配置无效');
   if (process.env.NODE_ENV === 'production' && demoMode === true) throw new Error('生产环境不允许开启演示身份');
   const resolvedProvider = injectedProvider
     ? {
@@ -291,8 +318,9 @@ export function createApi({
       }
       if (res.headersSent) { res.destroy(); return; }
       if (failure.allow) res.setHeader('Allow', failure.allow);
-      const body = { error: failure.code, message: failure.message };
-      if (failure.details !== undefined) body.details = failure.details;
+      // V2.0 W01：统一错误契约。保留 error/message/details 兼容字段，
+      // 补齐 R10 要求的 code/action/retryable/trace_id/field；不外泄堆栈或密钥。
+      const body = buildErrorBody(failure);
       tracked(failure.status, body);
     }
   }
@@ -450,6 +478,18 @@ export function createApi({
     if (rest.length === 0) throw new ApiError(404, 'NOT_FOUND', '接口不存在');
     // R01：认证接口在解析身份之前处理（登录/注册本身还没有会话）
     if (rest[0] === 'auth') return handleAuth(req, res, rest, method, send);
+    // V2-W02：接受邀请必须前置——受邀者此刻按定义还不是该空间成员，
+    // 走 resolveContext 的「当前空间成员复核」会被正确拦截。此路由不使用 demo 身份，
+    // 而是自备 findSession + account + CSRF 校验（acceptInvitationRoute 内），
+    // 属于协议所需的最小前置，不是可复制的鉴权旁路（见 DECISIONS.md D13）。
+    if (rest.length === 4 && rest[0] === 'v2' && rest[1] === 'invitations' && rest[3] === 'accept') {
+      requireMethod(method, ['POST']);
+      return acceptInvitationRoute(req, rest[2], send);
+    }
+    // V2-W02：微信支付回调是唯一允许前置的路由——支付网关不带会话凭证，
+    // 验签/解密是服务端第一闸口（wechatNotifyRoute 内 verifyNotify），ctx 刻意传 null。
+    // 这是支付协议所需，不是通用模式：任何新增端点都不得复制此前置旁路，
+    // 必须走下面的 resolveContext → assertSameOrigin → assertCsrf → requireAction。
     if (rest.join('/') === 'billing/wechat/notify') {
       requireMethod(method, ['POST']);
       return wechatNotifyRoute(null, req, send);
@@ -463,6 +503,76 @@ export function createApi({
     const action = actionForRoute(rest, method);
     if (action) await requireAction(ctx, action);
     const [resource, projectId, section, third] = rest;
+
+    // V2.0 W01：契约只读端点。角色由服务端 members/session 裁决，忽略任何客户端自报角色。
+    if (resource === 'v2' && rest.length === 2 && rest[1] === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      const resolved = await store.read(data => roleOf(data, ctx));
+      const v2Role = normalizeV2Role(resolved.role);
+      const permissions = {};
+      for (const operation of V2_OPERATIONS) permissions[operation] = decideV2(v2Role, operation);
+      const errorCatalog = {};
+      for (const [code, meta] of Object.entries(ERROR_CATALOG)) {
+        errorCatalog[code] = { status: meta.status, action: meta.action, retryable: meta.retryable };
+      }
+      return send(200, {
+        module: 'V2-W01',
+        tenant_id: ctx.tenantId,
+        workspace_id: ctx.tenantId,
+        actor_id: ctx.actorId,
+        mode: ctx.mode,
+        role: resolved.role ?? null,
+        v2_role: v2Role,
+        bootstrap: resolved.bootstrap,
+        roles: V2_ROLES,
+        role_aliases: ROLE_ALIASES,
+        operation_labels: V2_OPERATION_LABELS,
+        role_matrix: v2RoleMatrix(),
+        permissions,
+        task_states: TASK_STATES,
+        task_stages: TASK_STAGES,
+        task_transitions: TASK_TRANSITIONS,
+        cancel_flag: CANCEL_FLAG,
+        reconcile_flag: RECONCILE_FLAG,
+        error_catalog: errorCatalog,
+        strict_permissions_note: 'W02 已完成三角色矩阵接入：session 模式敏感 action 叠加裁决，成员/邀请端点显式裁决；demo 身份为测试替身。',
+        workspace_type: await store.read(data => workspaceTypeOf(data.tenants?.[ctx.tenantId])),
+      });
+    }
+
+    // V2-W02：空间、邀请与成员（正式能力只在 session 模式开放）。
+    if (resource === 'v2' && rest.length === 2 && rest[1] === 'workspace') {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      if (method === 'POST') return upgradeWorkspaceRoute(ctx, req, send);
+      return workspaceRoute(ctx, send);
+    }
+    if (resource === 'v2' && rest[1] === 'invitations') {
+      if (rest.length === 2) {
+        if (method === 'POST') return createInvitationRoute(ctx, req, send);
+        requireMethod(method, ['GET', 'HEAD', 'POST']);
+        return listInvitationsRoute(ctx, send);
+      }
+      if (rest.length === 4 && rest[3] === 'revoke') {
+        requireMethod(method, ['POST']);
+        return revokeInvitationRoute(ctx, rest[2], send);
+      }
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+    }
+    if (resource === 'v2' && rest[1] === 'members') {
+      if (rest.length === 2) {
+        if (method === 'POST') return upsertV2MemberRoute(ctx, req, send);
+        requireMethod(method, ['GET', 'HEAD', 'POST']);
+        return listV2MembersRoute(ctx, send);
+      }
+      if (rest.length === 3 && method === 'DELETE') return removeV2MemberRoute(ctx, rest[2], send);
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+    }
+    // V2-W03：商品档案（SPU/SKU 继承覆盖、四态变更单、发布、恢复、固化快照）。
+    // 与 W01/W02 一样走 resolveContext → assertSameOrigin → assertCsrf → requireAction 主链；
+    // 写权限由端点内 requireV2Operation 按三角色矩阵裁决，不复制前置旁路。
+    if (resource === 'v2' && rest[1] === 'catalog') {
+      return catalogRoute(ctx, req, rest, method, send);
+    }
 
     if (resource === 'tenant' && rest.length === 1) {
       requireMethod(method, ['GET', 'HEAD']);
@@ -716,11 +826,8 @@ export function createApi({
       });
     }
     if (resource === 'billing') {
-      // R08：微信支付回调——不走认证（微信不带凭证），签名验证是第一闸口
-      if (rest.length === 3 && rest[1] === 'wechat' && rest[2] === 'notify') {
-        requireMethod(method, ['POST']);
-        return wechatNotifyRoute(ctx, req, send);
-      }
+      // V2-W02：删除同路径不可达分支。billing/wechat/notify 已在 dispatch 入口
+      // 由验签回调处理并 return，此处若再保留会形成永不执行的鉴权后死代码。
       if (rest.length === 2 && rest[1] === 'orders') {
         if (method === 'POST') return createBillingOrderRoute(ctx, req, send);
         requireMethod(method, ['GET', 'HEAD', 'POST']);
@@ -1086,6 +1193,15 @@ export function createApi({
         if (!member) throw new ApiError(403, 'TENANT_FORBIDDEN', '当前账户无权访问该工作区');
         tenantId = requestedTenant;
       }
+      // V2-W02 / T16：成员退出或被移除后，即时撤销会话在该空间的权限。
+      // 前端隐藏按钮、旧页面缓存、未过期 cookie 都不能代替服务端成员关系复核。
+      const stillMember = await store.read(data => Object.values(data.members ?? {}).some(item =>
+        item.tenant_id === tenantId && item.actor_id === session.account_id));
+      if (!stillMember) {
+        throw new ApiError(403, 'PERMISSION_REVOKED', '你已不是该空间成员，旧会话不能继续读写或下载', {
+          tenant_id: tenantId, account_id: session.account_id,
+        });
+      }
       // 会话只读：每次请求都落盘 last_seen 会把整份数据重写，代价远高于收益
       return {
         tenantId,
@@ -1150,6 +1266,11 @@ export function createApi({
     const write = STATE_CHANGING.has(method);
     switch (resource) {
       case 'credits': return 'credits:read';
+      // V2-W01/W02：v2 端点统一走「成员可读」闸口。刻意不升级为 project:write——
+      // 现有四角色里 reviewer（映射 V2 admin）没有 project:write，但 PRD R02 允许
+      // 管理员邀请编辑人员。权威裁决由端点内 requireV2Operation 完成（叠加收紧），
+      // 不用统一闸口误伤合法的三角色管理员；demo 身份由 requireSession 另行拒绝。
+      case 'v2': return 'project:read';
       // M-V1：感知方向推荐只做纯计算，读项目信息即可，不需要写权限
       case 'perceptions': return 'project:read';
       // M-V4：画像读走 project:read；写入/清除画像影响后续默认风格，需要 project:write
@@ -1164,7 +1285,10 @@ export function createApi({
         // P3：规划虽然不扣费，但会落一条待确认建议；读列表只需读权限，提交与执行需要建任务权限
         if (third === 'revision-plans') return write ? 'run:create' : 'run:read';
         if (third === 'exports' && write) return 'export:create';
-        if (third === 'versions' && fourth === 'activate' && write) return 'version:activate';
+        // V2-W02：修正既有映射错误。URL 形如 /runs/:runId/versions/:versionId/activate，
+        // fourth 是版本 ID、fifth 才是 'activate'；原判断 fourth === 'activate' 永不命中，
+        // 使发布/采用接口长期只受 run:read 保护，三角色 publish_and_adopt 闸口形同虚设。
+        if (third === 'versions' && fifth === 'activate' && write) return 'version:activate';
         // M13：文字层预览是读动作；提交文字修改是内容写动作，复核/只读角色不可用
         if (third === 'deliverables' && fifth === 'text-layers') return 'run:read';
         if (third === 'deliverables' && fifth === 'text-edits') return write ? 'run:create' : 'run:read';
@@ -5631,7 +5755,36 @@ export function createApi({
         action, role: resolved.role ?? null,
       });
     }
+    // V2-W02：正式会话下叠加三角色矩阵裁决。只收紧、不放宽——demo 身份是测试替身，
+    // 不构成正式能力，保留既有四角色语义；未映射的 action 沿用历史判定。
+    // 有条件的 mode（submit_review / draft / granted_by_owner / default_no）一律不算允许。
+    if (ctx.mode === 'session') {
+      const operation = v2OperationForAction(action);
+      if (operation) {
+        const v2Role = resolveV2Role(resolved.member) ?? normalizeV2Role(resolved.role);
+        const decision = decideV2(v2Role, operation);
+        if (!decision.allowed) {
+          throw new ApiError(403, 'FORBIDDEN', `当前角色（${v2Role ?? '未知'}）不能执行 ${operation}`, {
+            action, operation, v2_role: v2Role, mode: decision.mode, reason: decision.reason,
+            next_step: decision.reason === 'REQUIRES_REVIEW' ? '提交审核，由管理员发布或采用' : '联系店主确认权限',
+          });
+        }
+      }
+    }
     return resolved.role;
+  }
+
+  /** V2-W02：显式三角色裁决，用于成员/邀请等粒度与 requireAction 不对应的端点。 */
+  async function requireV2Operation(ctx, operation) {
+    const resolved = await store.read(data => roleOf(data, ctx));
+    const v2Role = resolveV2Role(resolved.member) ?? normalizeV2Role(resolved.role);
+    const decision = decideV2(v2Role, operation);
+    if (!decision.allowed) {
+      throw new ApiError(403, 'FORBIDDEN', `当前角色（${v2Role ?? '未知'}）不能执行 ${operation}`, {
+        operation, v2_role: v2Role, mode: decision.mode, reason: decision.reason,
+      });
+    }
+    return { v2Role, decision, resolved };
   }
 
   function roleOf(data, ctx) {
@@ -6098,9 +6251,17 @@ export function createApi({
     const targetActorId = String(body.actor_id ?? '').trim();
     if (!targetActorId) throw new ApiError(422, 'MEMBER_ACTOR_REQUIRED', '需要提供 actor_id');
     const role = String(body.role ?? '').trim();
+    // V2-W02：正式会话下成员标识必须是真实 account_id，杜绝自由串伪造身份。
+    // demo 身份是测试替身，保留历史引导行为（m11/m12/r12 依赖）。
+    if (ctx.mode === 'session') {
+      const principalCheck = await store.read(data => checkAccountPrincipal(data, targetActorId));
+      if (!principalCheck.ok) throw v2Fail(principalCheck.code, '成员必须绑定已注册账户，请通过邀请流程添加');
+    }
     const result = await store.mutate(data => {
-      // 首次登记成员时，把当前操作者固化为 owner：否则引导期一加人就没人能管理租户
-      if (tenantMembers(data, ctx.tenantId).length === 0 && actorRole === 'owner') {
+      // 首次登记成员时，把当前操作者固化为 owner：否则引导期一加人就没人能管理租户。
+      // V2-W02：该兜底只对 demo 引导路径开放；session 模式注册时已写入 owner member，
+      // 空成员表属于异常数据，不能再凭空固化 owner（盘点坑 1）。
+      if (ctx.mode === 'demo' && tenantMembers(data, ctx.tenantId).length === 0 && actorRole === 'owner') {
         const bootstrap = {
           id: newId('mbr'),
           tenant_id: ctx.tenantId,
@@ -6144,7 +6305,893 @@ export function createApi({
       if (!plan.ok) throw new ApiError(409, plan.code, plan.message);
       const existing = members.find(item => item.actor_id === actorId);
       delete data.members[existing.id];
-      return { removed: actorId };
+      // V2-W02 / T16：移除成员即时撤销其在该空间的会话；店铺资产与任务一律保留。
+      const revokedSessions = ctx.mode === 'session'
+        ? revokeSessionsForMember(data, ctx.tenantId, actorId, new Date(clock())) : 0;
+      return { removed: actorId, revoked_sessions: revokedSessions, assets_retained: true };
+    });
+    send(200, result);
+  }
+
+  // ---------- V2-W02：空间、邀请与成员（正式能力只在 session 模式开放） ----------
+
+  /** 用错误码注册表得到 HTTP 状态与可执行下一步，避免各处硬编码。 */
+  function v2Fail(code, message, details) {
+    const meta = lookupErrorCode(code);
+    return new ApiError(meta.status, code, message ?? meta.action, details);
+  }
+
+  function requireSession(ctx) {
+    if (ctx.mode !== 'session' || !principalOf(ctx)) {
+      throw new ApiError(401, 'UNAUTHENTICATED', '邀请与成员管理需要登录账户，演示身份不可操作');
+    }
+    return principalOf(ctx);
+  }
+
+  async function v2WorkspaceState(ctx) {
+    return store.read(data => {
+      const tenant = data.tenants?.[ctx.tenantId] ?? null;
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === ctx.actorId) ?? null;
+      return {
+        tenant,
+        workspaceType: workspaceTypeOf(tenant),
+        members,
+        me,
+        v2Role: resolveV2Role(me) ?? normalizeV2Role(roleOf(data, ctx).role),
+      };
+    });
+  }
+
+  async function workspaceRoute(ctx, send) {
+    const state = await v2WorkspaceState(ctx);
+    send(200, {
+      tenant_id: ctx.tenantId,
+      workspace_type: state.workspaceType,
+      v2_role: state.v2Role,
+      principal: principalOf(ctx),
+      member_count: state.members.length,
+      invitation_open: state.workspaceType === 'shop',
+      mode: ctx.mode,
+    });
+  }
+
+  /**
+   * 个人空间 → 店铺空间。会开放成员邀请，属于权限边界变化：
+   * 只有店主可执行，且必须显式二次确认；旧数据缺 workspace_type 时拒绝，不补造历史归属。
+   */
+  async function upgradeWorkspaceRoute(ctx, req, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'dissolve_and_delete');
+    const body = await readJson(req);
+    if (body.confirm !== true) throw v2Fail('WORKSPACE_NOT_SHOP', '升级为店铺空间需要显式确认');
+    const result = await store.mutate(data => {
+      const tenant = data.tenants?.[ctx.tenantId] ?? null;
+      const current = workspaceTypeOf(tenant);
+      if (current === 'shop') return { workspace_type: 'shop', changed: false };
+      if (current !== 'personal') throw v2Fail('WORKSPACE_TYPE_UNKNOWN', '该空间缺少可确认的空间类型，需先完成存量归属核对');
+      tenant.workspace_type = 'shop';
+      tenant.updated_at = new Date(clock()).toISOString();
+      return { workspace_type: 'shop', changed: true };
+    });
+    send(200, { tenant_id: ctx.tenantId, ...result });
+  }
+
+  async function listInvitationsRoute(ctx, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'invite_remove_editor');
+    const rows = await store.read(data => Object.values(data.invitations ?? {})
+      .filter(item => item.tenant_id === ctx.tenantId)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map(item => invitationView(item, new Date(clock()))));
+    send(200, { invitations: rows });
+  }
+
+  async function createInvitationRoute(ctx, req, send) {
+    const principal = requireSession(ctx);
+    const state = await v2WorkspaceState(ctx);
+    const body = await readJson(req);
+    const targetRole = String(body.target_role ?? '').trim();
+    // 过期策略以服务端配置为准，客户端只能在配置上限内缩短。
+    const requestedTtl = Number(body.ttl_ms ?? invitationTtlMs);
+    const ttlMs = Math.min(Math.max(Number.isInteger(requestedTtl) ? requestedTtl : invitationTtlMs, INVITATION_MIN_TTL_MS), invitationTtlMs);
+    const checked = validateInvitationCreate({
+      workspaceType: state.workspaceType, actorV2Role: state.v2Role,
+      targetRole, targetEmail: body.target_email, ttlMs,
+    });
+    if (!checked.ok) throw v2Fail(checked.code, checked.message, checked.decision ?? undefined);
+    const created = await store.mutate(data => {
+      // 事务内重新裁决，防止创建过程中店主被撤权或空间被改回个人空间。
+      const tenant = data.tenants?.[ctx.tenantId] ?? null;
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === principal) ?? null;
+      const rechecked = validateInvitationCreate({
+        workspaceType: workspaceTypeOf(tenant),
+        actorV2Role: resolveV2Role(me) ?? normalizeV2Role(me?.role),
+        targetRole, targetEmail: body.target_email, ttlMs,
+      });
+      if (!rechecked.ok) throw v2Fail(rechecked.code, rechecked.message);
+      if (!data.invitations) data.invitations = {};
+      const { record, token } = makeInvitation({
+        tenantId: ctx.tenantId, workspaceType: 'shop',
+        targetEmail: rechecked.target_email, targetRole,
+        invitedBy: principal, at: clock(), ttlMs,
+      });
+      data.invitations[record.id] = record;
+      return { record, token };
+    });
+    // 明文凭证只在创建响应中出现一次；列表/详情永远不返回。
+    send(201, {
+      invitation: invitationView(created.record, new Date(clock())),
+      token: created.token,
+      target_role: targetRole,
+      note: '凭证仅本次返回，请通过受邀人本人账户接受；店铺资产与任务归属不变。',
+    });
+  }
+
+  async function revokeInvitationRoute(ctx, invitationId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'invite_remove_editor');
+    const result = await store.mutate(data => {
+      const invitation = data.invitations?.[invitationId] ?? null;
+      if (!invitation || invitation.tenant_id !== ctx.tenantId) {
+        throw v2Fail('INVITATION_NOT_FOUND', '邀请不存在');
+      }
+      const status = invitationStatus(invitation, new Date(clock()));
+      if (status === 'accepted') throw v2Fail('INVITATION_CLAIMED', '邀请已被接受，不能撤销');
+      if (status === 'revoked') return { id: invitationId, status: 'revoked', changed: false };
+      invitation.status = 'revoked';
+      invitation.revoked_at = new Date(clock()).toISOString();
+      invitation.revoked_by = principalOf(ctx);
+      return { id: invitationId, status: 'revoked', changed: true };
+    });
+    send(200, result);
+  }
+
+  /**
+   * 接受邀请：前置路由，受邀者按定义还不是该空间成员。
+   * 自备会话 → 账户 → 同源 → CSRF 校验，凭证与身份绑定后才在事务内跨空间写入成员，
+   * 不自动切换会话所属空间（避免静默跨空间入店）。
+   */
+  async function acceptInvitationRoute(req, invitationId, send) {
+    const cookies = parseCookies(req.headers.cookie);
+    const sessionToken = cookies[SESSION_COOKIE];
+    const session = sessionToken
+      ? await store.read(data => findSession(data, sessionToken, new Date(clock())))
+      : null;
+    if (!session) throw new ApiError(401, 'UNAUTHENTICATED', '请先登录后再接受邀请');
+    const account = await store.read(data => data.accounts?.[session.account_id] ?? null);
+    if (!account || account.status !== 'active') {
+      throw new ApiError(401, 'ACCOUNT_DISABLED', '账户不可用，请重新登录');
+    }
+    assertSameOrigin(req);
+    assertCsrf(req, { mode: 'session', csrf: session.csrf_token });
+    const body = await readJson(req);
+    const credential = typeof body.token === 'string' ? body.token : '';
+    const result = await store.mutate(data => {
+      const invitation = data.invitations?.[invitationId] ?? null;
+      if (!invitation) throw v2Fail('INVITATION_NOT_FOUND', '邀请不存在或已失效');
+      const tenant = data.tenants?.[invitation.tenant_id] ?? null;
+      const members = tenantMembers(data, invitation.tenant_id);
+      const inviter = members.find(item => item.actor_id === invitation.invited_by) ?? null;
+      const plan = planInvitationAccept({
+        invitation, account, token: credential,
+        inviterV2Role: resolveV2Role(inviter),
+        members, workspaceType: workspaceTypeOf(tenant),
+        at: new Date(clock()),
+      });
+      if (!plan.ok) throw v2Fail(plan.code, undefined, plan.cause ? { cause: plan.cause } : undefined);
+      if (plan.idempotent) {
+        return { tenant_id: invitation.tenant_id, member_id: plan.member_id, idempotent: true, accepted_by: account.id };
+      }
+      data.members[plan.member.id] = plan.member;
+      const current = data.invitations[invitation.id];
+      current.status = 'accepted';
+      current.accepted_by = account.id;
+      current.accepted_at = new Date(clock()).toISOString();
+      current.member_id = plan.member.id;
+      return {
+        tenant_id: invitation.tenant_id, member_id: plan.member.id,
+        idempotent: false, accepted_by: account.id,
+        role: plan.member.v2_role,
+        session_switched: false,
+        note: '已加入该空间；当前会话仍属于原空间，请显式切换空间后使用店铺资产。',
+      };
+    });
+    send(200, result);
+  }
+
+  async function listV2MembersRoute(ctx, send) {
+    requireSession(ctx);
+    const rows = await store.read(data => tenantMembers(data, ctx.tenantId)
+      .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+      .map(item => ({
+        actor_id: item.actor_id,
+        account_id: item.account_id ?? null,
+        role: item.role,
+        v2_role: resolveV2Role(item) ?? 'legacy_unresolved',
+        source: item.invitation_id ? 'invitation' : (item.v2_role ? 'v2' : 'legacy'),
+        created_at: item.created_at,
+      })));
+    send(200, { tenant_id: ctx.tenantId, members: rows });
+  }
+
+  /** V2 成员变更：目标必须是真实 account_id；按目标角色选择三角色裁决。 */
+  async function upsertV2MemberRoute(ctx, req, send) {
+    const principal = requireSession(ctx);
+    const state = await v2WorkspaceState(ctx);
+    const body = await readJson(req);
+    const targetActorId = String(body.account_id ?? body.actor_id ?? '').trim();
+    const nextV2Role = String(body.role ?? '').trim();
+    const result = await store.mutate(data => {
+      const principalCheck = checkAccountPrincipal(data, targetActorId);
+      if (!principalCheck.ok) throw v2Fail(principalCheck.code, '成员必须绑定已注册账户');
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === principal) ?? null;
+      const plan = planV2MemberChange({
+        members, actorV2Role: resolveV2Role(me) ?? normalizeV2Role(me?.role),
+        actorAccountId: principal, targetActorId, nextV2Role, at: new Date(clock()),
+      });
+      if (!plan.ok) throw v2Fail(plan.code, plan.message, plan.decision ?? undefined);
+      const existing = members.find(item => item.actor_id === targetActorId) ?? null;
+      if (existing) {
+        existing.role = plan.role;
+        existing.v2_role = plan.v2_role;
+        existing.updated_at = plan.updated_at;
+        return { action: 'update', member_id: existing.id, actor_id: targetActorId, role: plan.v2_role };
+      }
+      data.members[plan.member_id] = {
+        id: plan.member_id, tenant_id: ctx.tenantId,
+        actor_id: targetActorId, account_id: targetActorId,
+        role: plan.role, v2_role: plan.v2_role,
+        created_by: principal, created_at: plan.updated_at, updated_at: plan.updated_at,
+      };
+      return { action: 'add', member_id: plan.member_id, actor_id: targetActorId, role: plan.v2_role };
+    });
+    send(201, result);
+  }
+
+  /** V2 撤权：删除成员关系 + 即时撤销该账户在该空间的全部会话；店铺资产与任务保留。 */
+  async function removeV2MemberRoute(ctx, actorId, send) {
+    const principal = requireSession(ctx);
+    const result = await store.mutate(data => {
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === principal) ?? null;
+      const plan = planV2MemberChange({
+        members, actorV2Role: resolveV2Role(me) ?? normalizeV2Role(me?.role),
+        actorAccountId: principal, targetActorId: actorId, nextV2Role: null, at: new Date(clock()),
+      });
+      if (!plan.ok) throw v2Fail(plan.code, plan.message, plan.decision ?? undefined);
+      const target = members.find(item => item.actor_id === actorId);
+      if (!target) throw v2Fail('MEMBER_ROLE_INVALID', '成员不存在');
+      delete data.members[target.id];
+      const revokedSessions = revokeSessionsForMember(data, ctx.tenantId, actorId, new Date(clock()));
+      return { removed: actorId, revoked_sessions: revokedSessions, assets_retained: true };
+    });
+    send(200, result);
+  }
+
+  // ---------- V2-W03：SPU/SKU 商品档案、四态变更单、发布与恢复 ----------
+  // 所有记录只增不改；legacy truth_versions / sku_profiles / specs / image_dependencies
+  // 完全不写入，历史任务依据不受 V2 发布影响（见 DECISIONS.md D16）。
+
+  // 注意：createApi 在后段 return 后仍有函数声明（hoist 生效），但 const 不会初始化。
+  // 因此这里必须用函数声明，不能用 const 箭头函数，否则运行时落入 TDZ。
+  function catalogAt() {
+    return new Date(clock()).toISOString();
+  }
+
+  function requireCatalogProject(data, ctx, projectId) {
+    const project = data.projects?.[projectId] ?? null;
+    if (!project || project.tenant_id !== ctx.tenantId) {
+      throw v2Fail('PROJECT_NOT_FOUND', '商品项目不存在');
+    }
+    return project;
+  }
+
+  function catalogRows(data, table, ctx, projectId) {
+    return Object.values(data[table] ?? {}).filter(row =>
+      row.tenant_id === ctx.tenantId && (!projectId || row.project_id === projectId));
+  }
+
+  function catalogSpuVersions(data, ctx, projectId) {
+    return catalogRows(data, 'spu_versions', ctx, projectId).sort((a, b) => a.version - b.version);
+  }
+
+  function catalogHead(data, ctx, projectId) {
+    return catalogSpuVersions(data, ctx, projectId).at(-1) ?? null;
+  }
+
+  /** 每个 sku_code 取最新覆盖版本（大小写不敏感归一）。 */
+  function catalogSkuHeads(data, ctx, projectId) {
+    const map = new Map();
+    for (const row of catalogRows(data, 'sku_overrides', ctx, projectId)) {
+      const key = skuCodeKey(row.sku_code);
+      const current = map.get(key);
+      if (!current || row.version > current.version) map.set(key, row);
+    }
+    return [...map.values()].sort((a, b) => skuCodeKey(a.sku_code).localeCompare(skuCodeKey(b.sku_code)));
+  }
+
+  function catalogPublished(data, ctx, projectId) {
+    return catalogRows(data, 'published_versions', ctx, projectId).sort((a, b) => a.version - b.version);
+  }
+
+  function catalogOrder(data, ctx, orderId) {
+    const order = data.change_orders_v2?.[orderId] ?? null;
+    if (!order || order.tenant_id !== ctx.tenantId) {
+      throw v2Fail('CHANGE_ORDER_NOT_FOUND', '变更单不存在');
+    }
+    return order;
+  }
+
+  /**
+   * SKU 输入规划：省略字段保持原状（禁止静默覆盖）；mode:'inherit' 记入恢复继承审计；
+   * 新 sku_code 走默认全继承；sku_code 大小写不敏感唯一。
+   */
+  function planCatalogSkus({ currentSkus, inputs }) {
+    const duplicates = duplicateSkuCodes(inputs ?? []);
+    if (duplicates.length) throw v2Fail('SKU_CODE_DUPLICATE', undefined, { duplicates });
+    const map = new Map();
+    for (const row of currentSkus) {
+      map.set(skuCodeKey(row.sku_code), {
+        sku_code: row.sku_code, sku_only: { ...(row.sku_only ?? {}) },
+        fields: { ...row.fields }, version: row.version ?? 0, id: row.id ?? null,
+      });
+    }
+    const restoredFields = [];
+    for (const raw of inputs ?? []) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw v2Fail('SKU_IDENTITY_INVALID', 'SKU 输入必须是对象');
+      }
+      const code = String(raw.sku_code ?? '').trim();
+      if (!validateSkuCode(code)) throw v2Fail('SKU_CODE_INVALID', undefined, { field: 'sku_code' });
+      const key = skuCodeKey(code);
+      const base = map.get(key) ?? null;
+      const identityInput = { sku_code: code, ...(raw.sku_only ?? {}) };
+      if (base) {
+        for (const field of ['label', 'color', 'size']) {
+          if (identityInput[field] === undefined && base.sku_only?.[field] !== undefined) {
+            identityInput[field] = base.sku_only[field];
+          }
+        }
+      }
+      const identity = normalizeSkuOnly(identityInput);
+      if (!identity.ok) throw v2Fail(identity.code, undefined, { field: identity.field ?? null });
+      const fields = normalizeSkuFields(raw.fields, base?.fields);
+      if (!fields.ok) throw v2Fail(fields.code, undefined, { field: fields.field ?? null });
+      for (const field of fields.restored_fields) restoredFields.push({ sku_code: code, field });
+      map.set(key, {
+        sku_code: code, sku_only: identity.sku_only, fields: fields.fields,
+        version: base?.version ?? 0, id: base?.id ?? null,
+      });
+    }
+    return { skus: [...map.values()], restored_fields: restoredFields };
+  }
+
+  /** 发布时为所有 SKU 固化新有效值快照（含继承 SKU 的新上下文）。 */
+  function writePublishedVersion(data, { ctx, projectId, order, head, principal, at }) {
+    const nextVersion = head.version + 1;
+    // 建档初始化不是审批流程，不能伪造一个 change_order_id 指向不存在的变更单。
+    const changeOrderId = order.kind === 'bootstrap' ? null : order.id;
+    const spuVersion = {
+      id: newId('spu'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+      version: nextVersion, base_version: head.version,
+      fields: order.proposed_spu_fields,
+      content_hash: catalogHash({ fields: order.proposed_spu_fields, version: nextVersion }),
+      hash_algorithm: HASH_ALGORITHM,
+      change_order_id: changeOrderId, immutable: true, created_by: principal, created_at: at,
+    };
+    data.spu_versions[spuVersion.id] = spuVersion;
+
+    const skuVersions = [];
+    const snapshots = [];
+    for (const sku of order.proposed_skus) {
+      const skuVersion = {
+        id: newId('sko'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+        sku_code: sku.sku_code, version: (sku.version ?? 0) + 1,
+        base_version: sku.version ?? 0, sku_only: sku.sku_only, fields: sku.fields,
+        content_hash: catalogHash({ sku_code: sku.sku_code, sku_only: sku.sku_only, fields: sku.fields }),
+        hash_algorithm: HASH_ALGORITHM,
+        bound_spu_version: nextVersion, change_order_id: changeOrderId,
+        immutable: true, created_by: principal, created_at: at,
+      };
+      data.sku_overrides[skuVersion.id] = skuVersion;
+      skuVersions.push(skuVersion);
+      const snapshot = makeSnapshotRecord({
+        id: newId('snap'), tenantId: ctx.tenantId, projectId,
+        spuVersion, skuVersion, publishedVersion: nextVersion, actorId: principal, at,
+      });
+      data.sku_effective_snapshots[snapshot.id] = snapshot;
+      snapshots.push(snapshot);
+    }
+
+    const published = {
+      id: newId('pub'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+      version: nextVersion, base_version: head.version,
+      kind: order.kind ?? 'change',
+      spu_version_id: spuVersion.id, spu_version: nextVersion,
+      spu_snapshot: { fields: spuVersion.fields },
+      sku_snapshots: skuVersions.map(version => ({
+        sku_code: version.sku_code, sku_version_id: version.id, sku_version: version.version,
+        sku_only: version.sku_only, fields: version.fields,
+      })),
+      snapshot_ids: snapshots.map(snapshot => snapshot.id),
+      change_order_id: changeOrderId, restored_from: order.restored_from ?? null,
+      immutable: true, archived_at: null, archived_by: null, archived_reason: null,
+      created_by: principal, created_at: at,
+    };
+    data.published_versions[published.id] = published;
+
+    // 版本已发布是立即事实；影响分析事件单独记录为 pending，异步处理失败不改变该事实。
+    const publishedEvent = {
+      id: newId('cev'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+      change_order_id: changeOrderId, published_version_id: published.id,
+      kind: 'version_published', status: 'done',
+      payload: { version: nextVersion, snapshot_count: snapshots.length },
+      created_by: principal, created_at: at, settled_at: at, settle_note: null,
+    };
+    const impactEvent = {
+      id: newId('cev'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+      change_order_id: changeOrderId, published_version_id: published.id,
+      kind: 'impact_analysis_requested', status: 'pending',
+      payload: { affected_skus: order.affected_skus ?? [], check_items: order.check_items ?? [] },
+      created_by: principal, created_at: at, settled_at: null, settle_note: null,
+    };
+    data.catalog_events[publishedEvent.id] = publishedEvent;
+    data.catalog_events[impactEvent.id] = impactEvent;
+
+    order.state = 'published';
+    order.published_version_id = published.id;
+    order.approved_by = principal;
+    order.updated_at = at;
+    return { published, spuVersion, skuVersions, snapshots, impactEvent };
+  }
+
+  async function catalogRoute(ctx, req, rest, method, send) {
+    const parts = rest.slice(2);
+    if (parts[0] === 'projects' && parts.length === 3) {
+      const section = parts[2];
+      if (section === 'state') {
+        requireMethod(method, ['GET', 'HEAD']);
+        return catalogStateRoute(ctx, parts[1], send);
+      }
+      if (section === 'versions') {
+        requireMethod(method, ['GET', 'HEAD']);
+        return catalogVersionsRoute(ctx, parts[1], send);
+      }
+      if (section === 'change-orders') {
+        requireMethod(method, ['GET', 'HEAD', 'POST']);
+        return method === 'POST'
+          ? createChangeOrderV2Route(ctx, req, parts[1], send)
+          : catalogOrdersRoute(ctx, parts[1], send);
+      }
+      if (section === 'bootstrap' || section === 'restore') {
+        requireMethod(method, ['POST']);
+        return section === 'bootstrap'
+          ? bootstrapCatalogRoute(ctx, req, parts[1], send)
+          : restoreCatalogRoute(ctx, req, parts[1], send);
+      }
+    }
+    if (parts[0] === 'projects' && parts[2] === 'versions' && parts.length === 5 && parts[4] === 'archive') {
+      requireMethod(method, ['POST']);
+      return archiveCatalogVersionRoute(ctx, req, parts[1], Number(parts[3]), send);
+    }
+    if (parts[0] === 'projects' && parts[2] === 'versions' && parts.length === 4 && method === 'DELETE') {
+      return deleteCatalogVersionRoute(ctx, parts[1], Number(parts[3]), send);
+    }
+    if (parts[0] === 'change-orders' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      return catalogOrderRoute(ctx, parts[1], send);
+    }
+    if (parts[0] === 'change-orders' && parts.length === 3) {
+      requireMethod(method, ['POST']);
+      const action = parts[2];
+      if (action === 'submit') return submitCheckRoute(ctx, req, parts[1], send);
+      if (action === 'check') return checkChangeOrderV2Route(ctx, req, parts[1], send);
+      if (action === 'reject') return rejectChangeOrderV2Route(ctx, req, parts[1], send);
+      if (action === 'cancel') return cancelChangeOrderV2Route(ctx, req, parts[1], send);
+      if (action === 'publish') return publishChangeOrderV2Route(ctx, req, parts[1], send);
+    }
+    if (parts[0] === 'snapshots' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      return catalogSnapshotRoute(ctx, parts[1], send);
+    }
+    if (parts[0] === 'events' && parts.length === 3 && parts[2] === 'settle') {
+      requireMethod(method, ['POST']);
+      return settleCatalogEventRoute(ctx, req, parts[1], send);
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  /** 当前空间、版本、有效值来源、快照、影响分析状态均可见（PRD R12）。 */
+  async function catalogStateRoute(ctx, projectId, send) {
+    const state = await store.read(data => {
+      const project = requireCatalogProject(data, ctx, projectId);
+      const head = catalogHead(data, ctx, projectId);
+      const skus = catalogSkuHeads(data, ctx, projectId);
+      const published = catalogPublished(data, ctx, projectId);
+      const snapshots = catalogRows(data, 'sku_effective_snapshots', ctx, projectId);
+      const events = catalogRows(data, 'catalog_events', ctx, projectId)
+        .filter(event => event.kind === 'impact_analysis_requested');
+      const orders = catalogRows(data, 'change_orders_v2', ctx, projectId);
+      const impactStatus = events.some(event => event.status === 'failed') ? 'analysis_failed'
+        : events.some(event => event.status === 'pending') ? 'pending_analysis' : 'done';
+      return {
+        project_sku: project.sku, head, skus, published, snapshots, orders, impactStatus,
+        legacy_tables_untouched: true,
+      };
+    });
+    const skus = state.head ? state.skus.map(sku => {
+      const effective = resolveEffective({ spuVersion: state.head, skuVersion: sku });
+      return {
+        sku_code: sku.sku_code, sku_only: sku.sku_only, version: sku.version,
+        fields: sku.fields, effective: effective.fields, context_hash: effective.context_hash,
+      };
+    }) : [];
+    send(200, {
+      module: 'V2-W03', tenant_id: ctx.tenantId, project_id: projectId,
+      project_sku: state.project_sku,
+      initialized: Boolean(state.head),
+      head_version: state.head?.version ?? 0,
+      spu: state.head ? { id: state.head.id, version: state.head.version, fields: state.head.fields } : null,
+      skus,
+      published_versions: state.published.map(row => ({
+        id: row.id, version: row.version, kind: row.kind,
+        snapshot_ids: row.snapshot_ids, restored_from: row.restored_from,
+        archived_at: row.archived_at, created_at: row.created_at,
+      })),
+      snapshot_count: state.snapshots.length,
+      change_orders: state.orders.map(presentChangeOrder),
+      impact_status: state.impactStatus,
+      legacy_tables_untouched: state.legacy_tables_untouched,
+    });
+  }
+
+  /** 建档初始化：幂等；生成 v1 SPU + SKU + 固化快照，不经过变更单检查。 */
+  async function bootstrapCatalogRoute(ctx, req, projectId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'draft_and_produce');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      const project = requireCatalogProject(data, ctx, projectId);
+      const existingHead = catalogHead(data, ctx, projectId);
+      if (existingHead) {
+        return { idempotent: true, version: existingHead.version, project_id: projectId };
+      }
+      const spuFields = normalizeSpuFields(body?.fields);
+      if (!spuFields.ok) throw v2Fail(spuFields.code, undefined, { field: spuFields.field ?? null });
+      if (body?.skus !== undefined && !Array.isArray(body.skus)) {
+        throw v2Fail('SKU_IDENTITY_INVALID', 'skus 必须是数组');
+      }
+      const skuInputs = Array.isArray(body?.skus) && body.skus.length
+        ? body.skus : [{ sku_code: project.sku }];
+      const planned = planCatalogSkus({ currentSkus: [], inputs: skuInputs });
+      const at = catalogAt();
+      // 建档初始化不经过变更单审批；此处 order 只是写入函数的输入结构，不落 change_orders_v2 表。
+      const order = {
+        id: newId('cov'), proposed_spu_fields: spuFields.fields, proposed_skus: planned.skus,
+        kind: 'bootstrap', affected_skus: [], check_items: [], restored_from: null,
+      };
+      const head = { version: 0, id: null, fields: {} };
+      const written = writePublishedVersion(data, { ctx, projectId, order, head, principal, at });
+      return {
+        idempotent: false, project_id: projectId, published_version: written.published.version,
+        published_version_id: written.published.id, snapshot_ids: written.snapshots.map(item => item.id),
+        restored_inherit: planned.restored_fields,
+      };
+    });
+    send(result.idempotent ? 200 : 201, result);
+  }
+
+  /**
+   * 创建变更单（draft）。允许多个草稿并存——两人基于同一基准协作时，
+   * 由发布时的乐观锁裁决谁先成功（T06），不用「单未完成单互斥」掩盖并发。
+   */
+  async function createChangeOrderV2Route(ctx, req, projectId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'draft_and_produce');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      requireCatalogProject(data, ctx, projectId);
+      const head = catalogHead(data, ctx, projectId);
+      if (!head) throw v2Fail('CATALOG_NOT_BOOTSTRAPPED');
+      const currentSkus = catalogSkuHeads(data, ctx, projectId);
+      const spuFields = normalizeSpuFields(body?.fields, head.fields);
+      if (!spuFields.ok) throw v2Fail(spuFields.code, undefined, { field: spuFields.field ?? null });
+      if (body?.skus !== undefined && !Array.isArray(body.skus)) {
+        throw v2Fail('SKU_IDENTITY_INVALID', 'skus 必须是数组');
+      }
+      const planned = planCatalogSkus({ currentSkus, inputs: body?.skus ?? [] });
+      const preview = previewSpuChange({
+        currentSpu: head, proposedSpu: { fields: spuFields.fields }, skus: planned.skus,
+      });
+      const at = catalogAt();
+      const order = {
+        id: newId('cov'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+        kind: 'change', state: 'draft', base_version: head.version,
+        spu_fields_at_base: head.fields,
+        proposed_spu_fields: spuFields.fields,
+        proposed_skus: planned.skus,
+        restored_inherit: planned.restored_fields,
+        field_diff: preview.field_diff,
+        affected_skus: preview.affected_skus,
+        check_items: preview.check_items,
+        asset_changes: Array.isArray(body?.asset_changes) ? body.asset_changes.slice(0, 100) : [],
+        ai_check: null, manual_check: null, check_state: null,
+        submitted_by: null, approved_by: null, published_version_id: null,
+        reject_reason: null, restored_from: null,
+        created_by: principal, created_at: at, updated_at: at,
+      };
+      data.change_orders_v2[order.id] = order;
+      return presentChangeOrder(order);
+    });
+    send(201, result);
+  }
+
+  async function catalogOrdersRoute(ctx, projectId, send) {
+    const orders = await store.read(data => {
+      requireCatalogProject(data, ctx, projectId);
+      return catalogRows(data, 'change_orders_v2', ctx, projectId)
+        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
+        .map(presentChangeOrder);
+    });
+    send(200, { change_orders: orders });
+  }
+
+  async function catalogOrderRoute(ctx, orderId, send) {
+    const order = await store.read(data => presentChangeOrder(catalogOrder(data, ctx, orderId)));
+    send(200, order);
+  }
+
+  async function catalogVersionsRoute(ctx, projectId, send) {
+    const versions = await store.read(data => {
+      requireCatalogProject(data, ctx, projectId);
+      return catalogPublished(data, ctx, projectId).map(row => ({
+        id: row.id, version: row.version, kind: row.kind, base_version: row.base_version,
+        spu_snapshot: row.spu_snapshot, sku_snapshots: row.sku_snapshots,
+        snapshot_ids: row.snapshot_ids, restored_from: row.restored_from,
+        archived_at: row.archived_at, created_by: row.created_by, created_at: row.created_at,
+      }));
+    });
+    send(200, { versions });
+  }
+
+  async function catalogSnapshotRoute(ctx, snapshotId, send) {
+    const snapshot = await store.read(data => {
+      const row = data.sku_effective_snapshots?.[snapshotId] ?? null;
+      if (!row || row.tenant_id !== ctx.tenantId) throw v2Fail('SNAPSHOT_NOT_FOUND');
+      return row;
+    });
+    send(200, snapshot);
+  }
+
+  /** draft → checking（提交检查）。编辑人员可提交，不能自行批准。 */
+  async function submitCheckRoute(ctx, req, orderId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'draft_and_produce');
+    const principal = principalOf(ctx);
+    const result = await store.mutate(data => {
+      const order = catalogOrder(data, ctx, orderId);
+      const transition = canTransition(order.state, 'submit_check');
+      if (!transition.ok) throw v2Fail(transition.code, undefined, { state: order.state });
+      order.state = transition.next;
+      order.submitted_by = principal;
+      order.updated_at = catalogAt();
+      return presentChangeOrder(order);
+    });
+    send(200, result);
+  }
+
+  /** checking → pending_confirmation；AI 不可用不得显示通过，人工复核且不自动发布。 */
+  async function checkChangeOrderV2Route(ctx, req, orderId, send) {
+    requireSession(ctx);
+    const draftDecision = await requireV2Operation(ctx, 'draft_and_produce');
+    const body = await readJson(req);
+    if (body?.manual_review) await requireV2Operation(ctx, 'publish_and_adopt');
+    const principal = principalOf(ctx);
+    const result = await store.mutate(data => {
+      const order = catalogOrder(data, ctx, orderId);
+      const transition = canTransition(order.state, 'check_complete');
+      if (!transition.ok) throw v2Fail(transition.code, undefined, { state: order.state });
+      const checked = evaluateCheck({
+        aiCheck: body?.ai_check, manualReview: body?.manual_review,
+        actorV2Role: draftDecision.v2Role,
+      });
+      if (!checked.ok) throw v2Fail(checked.code, undefined, { ai_status: checked.ai_status ?? null });
+      const at = catalogAt();
+      order.state = transition.next;
+      order.ai_check = checked.patch.ai_check;
+      order.manual_check = checked.patch.manual_check
+        ? { ...checked.patch.manual_check, at, reviewer: principal } : null;
+      order.check_state = checked.patch.check_state;
+      order.updated_at = at;
+      return presentChangeOrder(order);
+    });
+    send(200, result);
+  }
+
+  async function rejectChangeOrderV2Route(ctx, req, orderId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'publish_and_adopt');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const reason = String(body?.reason ?? '').trim();
+    if (reason.length < 2) throw v2Fail('MANUAL_REVIEW_REASON_REQUIRED', '驳回需填写理由');
+    const result = await store.mutate(data => {
+      const order = catalogOrder(data, ctx, orderId);
+      const transition = canTransition(order.state, 'reject');
+      if (!transition.ok) throw v2Fail(transition.code, undefined, { state: order.state });
+      order.state = transition.next;
+      order.reject_reason = reason;
+      order.ai_check = null;
+      order.manual_check = null;
+      order.check_state = null;
+      order.approved_by = principal;
+      order.updated_at = catalogAt();
+      return presentChangeOrder(order);
+    });
+    send(200, result);
+  }
+
+  async function cancelChangeOrderV2Route(ctx, req, orderId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'draft_and_produce');
+    const result = await store.mutate(data => {
+      const order = catalogOrder(data, ctx, orderId);
+      const transition = canTransition(order.state, 'cancel');
+      if (!transition.ok) throw v2Fail(transition.code, undefined, { state: order.state });
+      order.state = transition.next;
+      order.updated_at = catalogAt();
+      return presentChangeOrder(order);
+    });
+    send(200, result);
+  }
+
+  /**
+   * 发布（乐观锁）。冲突返回字段级差异；同一变更单重复发布幂等返回已发布版本。
+   * 一个 store.mutate 内提交新 SPU 版本、SKU 版本、固化快照、已发布版本、
+   * 变更单状态与审计/影响事件；不触碰 legacy 历史任务依据表。
+   */
+  async function publishChangeOrderV2Route(ctx, req, orderId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'publish_and_adopt');
+    const principal = principalOf(ctx);
+    const result = await store.mutate(data => {
+      const order = catalogOrder(data, ctx, orderId);
+      if (order.state === 'published') {
+        const published = data.published_versions?.[order.published_version_id] ?? null;
+        return {
+          idempotent: true, change_order_id: order.id,
+          published_version_id: published?.id ?? null, version: published?.version ?? null,
+          impact_status: 'pending_analysis',
+        };
+      }
+      const head = catalogHead(data, ctx, order.project_id);
+      const plan = planPublish({ order, currentHead: head?.version ?? 0, currentSpuFields: head?.fields ?? {} });
+      if (!plan.ok) {
+        throw v2Fail(plan.code, plan.note ?? undefined, {
+          current_version: plan.current_version ?? null,
+          expected_version: plan.expected_version ?? null,
+          diff: plan.diff ?? [], check_state: plan.check_state ?? null, state: plan.state ?? null,
+        });
+      }
+      const written = writePublishedVersion(data, {
+        ctx, projectId: order.project_id, order, head, principal, at: catalogAt(),
+      });
+      return {
+        idempotent: false, change_order_id: order.id,
+        published_version: written.published.version,
+        published_version_id: written.published.id,
+        snapshot_ids: written.snapshots.map(item => item.id),
+        impact_event_id: written.impactEvent.id,
+        impact_status: 'pending_analysis',
+        legacy_tables_untouched: true,
+      };
+    });
+    send(result.idempotent ? 200 : 201, result);
+  }
+
+  /** 恢复旧版本内容 → 新变更单草稿；发布后产生新版本 ID，历史不改写。 */
+  async function restoreCatalogRoute(ctx, req, projectId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'draft_and_produce');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      requireCatalogProject(data, ctx, projectId);
+      const currentHead = catalogHead(data, ctx, projectId);
+      if (!currentHead) throw v2Fail('CATALOG_NOT_BOOTSTRAPPED');
+      const target = catalogPublished(data, ctx, projectId)
+        .find(row => row.version === Number(body?.version)) ?? null;
+      const planned = planRestore({ version: target, currentHead: currentHead.version });
+      if (!planned.ok) throw v2Fail(planned.code, planned.note ?? undefined);
+      const skuHeads = catalogSkuHeads(data, ctx, projectId);
+      const restoredSkus = planned.draft.sku_overrides.map(sku => ({
+        sku_code: sku.sku_code, sku_only: sku.sku_only, fields: sku.fields,
+        version: skuHeads.find(row => skuCodeKey(row.sku_code) === skuCodeKey(sku.sku_code))?.version ?? 0,
+        id: null,
+      }));
+      // 恢复单同样要给出「当前 head → 拟恢复内容」的继承影响预览，供重新检查与确认。
+      const preview = previewSpuChange({
+        currentSpu: currentHead, proposedSpu: { fields: planned.draft.spu_fields }, skus: restoredSkus,
+      });
+      const at = catalogAt();
+      const order = {
+        id: newId('cov'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+        kind: planned.draft.kind, state: 'draft', base_version: planned.draft.base_version,
+        spu_fields_at_base: currentHead.fields,
+        proposed_spu_fields: planned.draft.spu_fields,
+        proposed_skus: restoredSkus,
+        restored_inherit: [],
+        field_diff: preview.field_diff,
+        affected_skus: preview.affected_skus, check_items: preview.check_items, asset_changes: [],
+        ai_check: null, manual_check: null, check_state: null,
+        submitted_by: null, approved_by: null, published_version_id: null,
+        reject_reason: null, restored_from: planned.draft.restored_from,
+        created_by: principal, created_at: at, updated_at: at,
+      };
+      data.change_orders_v2[order.id] = order;
+      return presentChangeOrder(order);
+    });
+    send(201, result);
+  }
+
+  /** 归档 = 软删除标记，不删除记录。 */
+  async function archiveCatalogVersionRoute(ctx, req, projectId, version, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'archive_assets');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      const row = catalogPublished(data, ctx, projectId).find(item => item.version === version) ?? null;
+      const plan = planArchive({ version: row });
+      if (!plan.ok) throw v2Fail(plan.code);
+      row.archived_at = catalogAt();
+      row.archived_by = principal;
+      row.archived_reason = String(body?.reason ?? '').trim().slice(0, 500) || null;
+      return { id: row.id, version: row.version, soft_deleted: true, archived_at: row.archived_at };
+    });
+    send(200, result);
+  }
+
+  /** 物理删除一律拒绝：有依赖的版本禁止物理删除，只能软删除归档。 */
+  async function deleteCatalogVersionRoute(ctx, projectId, version, send) {
+    requireSession(ctx);
+    const dependents = await store.read(data => {
+      const row = catalogPublished(data, ctx, projectId).find(item => item.version === version) ?? null;
+      if (!row) throw v2Fail('RESTORE_VERSION_NOT_FOUND');
+      const events = catalogRows(data, 'catalog_events', ctx, projectId)
+        .filter(event => event.published_version_id === row.id);
+      const restores = catalogRows(data, 'change_orders_v2', ctx, projectId)
+        .filter(order => order.restored_from?.published_version_id === row.id);
+      return events.length + restores.length;
+    });
+    throw v2Fail('VERSION_HAS_DEPENDENTS',
+      '商品版本只支持软删除归档，不支持物理删除；请改用 archive 端点',
+      { dependents, soft_delete_endpoint: 'POST /api/v2/catalog/projects/:id/versions/:version/archive' });
+  }
+
+  /** 影响分析事件结算：失败状态在 state 端点显示为 analysis_failed，可重跑。 */
+  async function settleCatalogEventRoute(ctx, req, eventId, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'publish_and_adopt');
+    const body = await readJson(req);
+    const status = String(body?.status ?? '').trim();
+    if (!['done', 'failed'].includes(status)) {
+      throw v2Fail('AI_CHECK_STATUS_INVALID', '事件状态只能是 done 或 failed');
+    }
+    const result = await store.mutate(data => {
+      const event = data.catalog_events?.[eventId] ?? null;
+      if (!event || event.tenant_id !== ctx.tenantId) throw v2Fail('CATALOG_EVENT_NOT_FOUND');
+      if (event.kind !== 'impact_analysis_requested') throw v2Fail('CATALOG_EVENT_NOT_FOUND');
+      if (event.status !== 'pending') throw v2Fail('CATALOG_EVENT_SETTLED');
+      event.status = status;
+      event.settled_at = catalogAt();
+      event.settle_note = String(body?.note ?? '').trim().slice(0, 500) || null;
+      return { id: event.id, kind: event.kind, status: event.status, settled_at: event.settled_at };
     });
     send(200, result);
   }
