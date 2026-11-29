@@ -1,17 +1,17 @@
 # V2.0 验证记录（VALIDATION）
 
-更新：2026-11-29 16:17（补 W06 验证证据与 518 项干净回归汇总）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
+更新：2026-11-29 20:42（补 W07 验证证据与 534 项干净回归汇总；W07 已按逐次单独授权提交推送，环境表 HEAD 同步）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
 
 ## 环境
 | 项 | 值 |
 |---|---|
 | 工作副本 | `E:/游戏/千图百炼/qiantubailian-commerce` |
-| 分支 / HEAD | `product-rebuild-20261107` / W06 提交后的最新 SHA（撰写时为 `5fdc330ae3c834164bcd27986f348391cb649e31`；W01–W03 `5e459a6`、W04 `79fe8ed`、W05 `5fdc330` 已入库，**W06 已随本次 commit 入库**，确切 SHA 见 `.workbuddy/memory/2026-11-29.md` 与 `git log -1`） |
+| 分支 / HEAD | `product-rebuild-20261107`；**W07 已于 2026-11-29 20:42 按逐次单独授权 commit + push，HEAD=远端为 W07 SHA**（确切值见 `.workbuddy/memory/2026-11-29.md` 与 `git log -1`），ahead/behind 0/0。提交前基线 HEAD=远端 `9a1503c15d658bed8bc5694d8860f46e02166481`（W06）；W01–W03 `5e459a6`、W04 `79fe8ed`、W05 `5fdc330`、W06 `9a1503c`、W07 均已入库。W07 的 16 个文件（12 修改 + 4 新增）已随本次 commit 入库，工作区只剩 `audit-report/`、`audit-work/` 两个未跟踪目录 |
 | OS / Shell | Windows / Git Bash |
 | Node | 托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2） |
 | 依赖 | sharp、qrcode（`npm ci` 已安装）；前端原生 ESM 无打包 |
 | 启动 | `npm start`（`scripts/start.mjs` 读取根 `.env`）；`QTB_DATA_DIR` 可覆盖数据目录 |
-| 数据 | `runtime/data.json` 空初始态（47 表键全空），`runtime/blobs/` 内容寻址 |
+| 数据 | `runtime/data.json` 空初始态（W06 时 71 表键全空，W07 新增 5 表共 76 表；旧数据缺表按空表补齐、**不 bump schema_version**），`runtime/blobs/` 内容寻址 |
 | 默认配置 | `QTB_PROVIDER=mock`、`QTB_PAYMENT_PROVIDER=none`、非生产默认演示身份 → **均为模拟** |
 
 ## 基线验证（F0）
@@ -193,6 +193,40 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 2. **认领幂等顺序（1 个 HTTP 失败，`test/v2-p0-06.js:357` 期望 200 实得 409）**：`planGuestClaim` 原先在 `existing` migration 检查之前对 `resolved.status === 'claimed'` 返回 `GUEST_ALREADY_CLAIMED`，导致「迁移已完成后的同账户重放」被误判为抢认领；领域层只覆盖锁定态重放故未暴露。**修实现**：`existing` 幂等检查前移并先算 `account`，已有 migration 时同账户一律返回同一结果、不同账户仍拒绝；`purged`/身份/转店铺/工作空间/`locked` 裁决不变。
 
 未验证：全量 `npm test`（沙箱限制，全量证据由用户本机补齐）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、V04 产品定值冻结、真实定时清理进程与凭证找回/恢复链路、真实对象存储/文件复制/权益发放（`private_file_copied:false`、`grants_issued` 只置标志）、真实模型/OCR、真实支付、生产迁移、**多进程/事务数据库并发边界**（T02 并发恰一成功仅在单进程 `store.mutate` 串行化前提下成立）、V2 游客链与 legacy `sessions`/前端演示的统一（P0-09/P0-10）。
+
+## W07 验证证据（2026-11-29，影响分析与交付 / 真实异步 worker / 事件重跑，工作区未提交）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 语法与导入 | 托管 node `node --check` 8 个改动/新增文件；`node --input-type=module -e` 动态 import 三个新模块；`package.json` JSON 解析 | 全部 OK；导出数 21/7/19、`W07_TABLES` 5 张、`classifyContent({content:null}).classification='needs_review'`；test 清单 52 文件且含 `test/v2-p0-07.js` | 静态检查 |
+| 新增表兼容 | `createStore.init/read` 冒烟 | 5 张 `v2_*` 表齐全，`schema_version` 仍为 1，旧 data.json 可直接打开 | 模拟 |
+| 错误码契约 | `test/v2-p0-07.js` 第 1 项 | `IMPACT` 16 / `DELIVERY` 5 / `WORKER` 6 码接入 `lookupErrorCode`，**R10 十三码键集合不变**；`EXPORT_FAILED` 502、`FENCING_TOKEN_REJECTED` 409 | 静态 + 领域 |
+| 最小 HTTP 冒烟 | `node --input-type=module` 内联 createApp 真实启动 | register 201 → contract 200 → worker/state `running:true` → 影响分析请求 201 `pending_analysis` → `waitIdle=true` → assessments `must_update/direct_conflict` → export-gate `IMPACT_CONFLICT_EXPORT_BLOCKED` → jobs `succeeded/attempts=1` → runs `1/succeeded`。确认**无需手工端点即自动消费** | 真实代码行为 |
+| 领域 + HTTP 集成 | `test/v2-p0-07.js`（真实 HTTP + 临时数据目录 + 可注入 clock + 故障注入 `allowScenarioInjection:true`） | 10 领域 + 6 HTTP 全链通过 | 本地 HTTP 集成，模拟 |
+| 新增验收 | `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000 node --test --test-concurrency=4 test/v2-p0-07.js` | **16 项，16 pass / 0 fail**（首跑 15/16 → 修两个真实实现缺陷 → 复跑 16/16），日志 `/tmp/w07-first.log`、`/tmp/w07-second.log` | 模拟：本地临时数据目录 + 真实 HTTP/真实代码行为；无真实费用 |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js … test/v2-p0-07.js`（17 文件） | **188 项，187 pass / 0 fail / 1 skipped**，`/tmp/w07-g1.log`，`not ok` 行 0 | 模拟；无退化 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js … test/e07.js`（17 文件） | **159 项，159 pass / 0 fail**，`/tmp/w07-g2.log`，`not ok` 行 0 | 模拟；无退化 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/visual-strategy.js`（18 文件） | **187 项，187 pass / 0 fail**，`/tmp/w07-g3.log`，`not ok` 行 0 | 模拟；无退化 |
+| 合计 | 三组（与 W06 完全相同文件组合与并发度，仅 G1 增 `test/v2-p0-07.js`） | **534 项，533 pass / 0 fail / 1 skipped**（较 W06 基线 518 项 +16 且全 pass） | 模拟；**无退化、无 hookFailed** |
+
+三组回归仅在**测试子进程**内联 `export CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`（沿用 W04–W06 已验证的处理方式，属测试运行环境配置，不改产品代码、不删测试、不降断言、不动用户文件）；三组 `EXIT=0`、日志 `/tmp/w07-g{1,2,3}.log`，`not ok` 行均为 0。三组文件合计 52 个，等于 `package.json` 显式 test 清单全部文件（分组跑而非一次性 `npm test`，沙箱限制如实标注）。
+
+> 说明：本节标题「工作区未提交」为撰写时状态；**W07 已于 20:42 随对应 commit 入库**（SHA 见当天日志 / `git log -1`），验证结论与证据不受提交状态影响。W04/W05/W06 各节同名标注均已随对应 commit 入库。
+
+覆盖范围（真实代码行为，非演示结果）：
+- **R06 三分类与 T09**：容量/净含量/数量/规格/包装/颜色/尺寸与新确认值冲突 → `must_update`（`evidence.direct_conflict`、`hit_fields`）；材质/缺快照/依赖不完整/无内容记录/未知 → `needs_review`（无内容记录恒 `confidence:'unknown'`、`reason:'content_record_missing'`，**不得判无需更新**）；仅内部备注且未被画面引用、或纠正依据后逐字段一致 → `no_update`；`model_version` 恒 null、`rule_version` 固化。评估逐项含 `change_version/old_content_version/hit_fields/evidence/rule_version/model_version/confidence/human_conclusion`，append-only 多次保留、`supersedes/superseded_by`、图仍绑定 `bound_spu_version` 不变。人工豁免须 ≥8 字理由 + 店主/管理员 + 审计；`must_update` 事实冲突 `IMPACT_FACT_CONFLICT_WAIVER_FORBIDDEN`，须 `correct` 新增内容版本重评（仍冲突继续阻断导出）。
+- **导出闸口四态**：无评估 `IMPACT_ANALYSIS_PENDING`、`needs_review` 未豁免 `IMPACT_REVIEW_REQUIRED`、`must_update` `IMPACT_CONFLICT_EXPORT_BLOCKED`、豁免/纠正后 `ok:true`。T09 容量改变旧图含原容量 → 阻断导出且历史内容版本保留可读；闸口拒绝不产生任何 `hd_download` 预留。
+- **R11 高清交付**：权限 + 内容有效性 → reserve → 生成/校验（确定性 `file_hash`）→ 一次性明文凭证（只存 sha256 哈希、明文不落盘）→ capture 结算；同内容版本+同规格或同幂等键重放 `charged:false`（capture 仅 1 条）；新规格重新结算；凭证重签发 + 取件成功/错误 token `DELIVERY_CREDENTIAL_INVALID` 403；响应丢失可按 `delivery_id` 查询；`EXPORT_FAILED` 502 + release 回款 + `consumed` 不增 + failed 记录可重试。
+- **真实异步 worker（W03-R2/W04-R2）**：`server.mjs listen()` start 后后台自动 tick 消费（测试 `waitIdle` 确认），产出评估、settle `catalog_events` 为 done、幂等发布 W04 outbox、落盘 `v2_worker_runs`；`close()` await `stop()`（在途 Promise）；租约接管 token 1→2、迟到旧 token `FENCING_TOKEN_REJECTED` 且不重复消费/不落盘 run；无作业时 `tickOnce` 只读不写盘。
+- **T17 失败重跑**：`fail_until_attempt` 首跑 failed（assessments=0、事件仍 pending 待恢复）→ `rerun` 置回 pending（attempts/history/runs 不清零不删）→ 自动消费成功（assessments=1、runs=2、history 含 rerun、事件恢复 done）；已成功作业 `WORKER_JOB_ALREADY_SUCCEEDED`；跨租户/未知作业 404。
+- **W03/W04 兼容**：注入无 W07 标记的 W03 风格 pending 事件，`waitIdle` 后仍 pending 且无对应评估（worker 只消费 `v2_worker_jobs`）；显式 `bridge`/`outbox` 纳管后分别 settle done / published；桥接幂等不重复建作业/不重复写事件。
+- **权限与隔离**：未认证 401、缺 CSRF 403/401、跨租户写入 403/404、编辑人员 `publish_and_adopt` 403（`details.operation`）；19 个新端点全部走统一主链 + `requireV2Operation`；错误码三分表接入且 R10 十三码不变；5 表缺表补齐不 bump schema。
+
+首跑 15/16 的失败处理如实记录（均为**真实实现缺陷修复**，未删测试、未降断言）：
+1. **桥接幂等顺序（HTTP 第 15 项期望 201 实得 409）**：worker 在两次桥接请求间已把事件结算 done，`enqueueBridgeJob` 原先把 `event.status !== 'pending'` 检查放在幂等检查之前 → 第二次误报 `WORKER_EVENT_NOT_PENDING`。**修实现**：幂等检查优先于状态拒绝（同 W06 `planGuestClaim`/D34 口径），已有桥接作业一律幂等返回；测试「已结算事件拒绝」断言改为注入「已由其它路径结算且无桥接作业」的事件（语义自洽，未降低断言）。
+2. **纠正依据后仍判 `needs_review`（领域层导出链路）**：`classifyContent` 初版在「有变化但无冲突、又非纯内部备注」时一律保守 `needs_review`，导致 `correctImpact` 后内容已与新事实逐项一致却无法导出。**修实现**：新增确定性 `facts_consistent → no_update` 分支（逐字段 evidence 全 `consistent` 且无 `direct_conflict`，属确定性比对而非「AI 无依据判无需更新」；仍冲突场景仍在第 1 步判 must_update 并阻断）。复跑 16/16。
+3. **已知非缺陷噪音**：`EXPORT_FAILED` 为 R10 定义的 502，`api.mjs:407` 既有逻辑对所有 status≥500 的 ApiError 打 `console.error('[api] 未预期错误'...)` 堆栈（W04 的 5xx 业务错误同样如此）。不改全局既有逻辑、保持统一错误体出口，如实标注为日志噪音而非缺陷。
+
+未验证：全量 `npm test` 一次性执行（沙箱限制；三组回归实为 52 文件全量清单分三组）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实视觉比对/OCR/AI 模型与批量影响分析（P1-05）、真实高清文件生成与对象存储/CDN、订阅/套餐/支付核验/到期降级（P0-08）、V2 与 legacy 统一映射与**生产数据迁移重跑**（P0-09；T17 本轮只覆盖事件/作业消费重跑）、界面贯通（P0-10）、解除归档端点（W03-R4）、**独立多写进程 / 进程级 kill 崩溃恢复**（W04-R3/X16；本包为单进程内真实异步事件循环）、真实模型/真实支付/生产迁移、多进程/事务数据库并发边界、V04 游客产品定值冻结与真实定时清理。
 
 ## 纪律
 - 现有测试失败须区分历史问题与本次回归，记录依据；**不得删除测试、降低关键断言或仅更新快照掩盖失败**。

@@ -64,6 +64,11 @@ const TABLES = Object.freeze([
   // V2-W06：游客会话（独立表，不塞进 sessions 以免被 pruneAuthState 在注册前误清理）、
   // 临时条目与注册认领迁移任务；与 legacy sessions/accounts 并存，旧数据缺表按空表补齐。
   'v2_guest_sessions', 'v2_guest_items', 'v2_guest_migrations',
+  // V2-W07：内容影响分析与交付（内容版本、append-only 评估结论、高清交付凭证与结算）、
+  // 真实异步 worker 作业与 tick 审计；与 legacy/W01–W06 各表并存，旧数据缺表按空表补齐，
+  // 不 bump schema_version（normalize 用 EMPTY_DATA 补齐）。
+  'v2_content_versions', 'v2_impact_assessments', 'v2_export_deliveries',
+  'v2_worker_jobs', 'v2_worker_runs',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -92,6 +97,8 @@ const EMPTY_DATA = () => ({
   v2_tasks: {}, v2_task_items: {}, v2_task_attempts: {}, v2_outbox_events: {},
   v2_source_assets: {}, v2_asset_versions: {}, v2_asset_dependencies: {}, v2_ai_references: {},
   v2_guest_sessions: {}, v2_guest_items: {}, v2_guest_migrations: {},
+  v2_content_versions: {}, v2_impact_assessments: {}, v2_export_deliveries: {},
+  v2_worker_jobs: {}, v2_worker_runs: {},
 });
 
 function normalize(raw) {

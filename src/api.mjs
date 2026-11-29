@@ -68,6 +68,38 @@ import {
   presentGuestSession as v2PresentGuestSession,
   presentMigration as v2PresentMigration,
 } from './v2/guest-session.mjs';
+// V2-W07：内容影响分析、高清交付、真实异步 worker。全部加 v2 前缀别名，
+// 避免与 createApi 内部同名函数/常量冲突（同 W06 的 X19/X20 口径）。
+import {
+  W07_TABLES as V2_W07_TABLES,
+  IMPACT_CLASSIFICATIONS as V2_IMPACT_CLASSIFICATIONS,
+  IMPACT_CLASSIFICATION_LABELS as V2_IMPACT_CLASSIFICATION_LABELS,
+  IMPACT_RULE_VERSION as V2_IMPACT_RULE_VERSION,
+  IMPACT_RULE_NOTE as V2_IMPACT_RULE_NOTE,
+  FACT_CONFLICT_KEYS as V2_FACT_CONFLICT_KEYS,
+  requestImpactAnalysis as v2RequestImpactAnalysis,
+  listAssessments as v2ListAssessments,
+  waiveAssessment as v2WaiveAssessment,
+  correctImpact as v2CorrectImpact,
+  assertExportable as v2AssertExportable,
+  listContents as v2ListContents,
+} from './v2/impact-analysis.mjs';
+import {
+  createDelivery as v2CreateDelivery,
+  getDelivery as v2GetDelivery,
+  reissueCredential as v2ReissueCredential,
+  fetchDelivery as v2FetchDelivery,
+  listDeliveries as v2ListDeliveries,
+} from './v2/delivery.mjs';
+import {
+  WORKER_SOURCES as V2_WORKER_SOURCES,
+  createAsyncWorker as v2CreateAsyncWorker,
+  listJobs as v2ListWorkerJobs,
+  listRuns as v2ListWorkerRuns,
+  rerunJob as v2RerunWorkerJob,
+  enqueueBridgeJob as v2EnqueueBridgeJob,
+  enqueueOutboxJob as v2EnqueueOutboxJob,
+} from './v2/async-worker.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -231,6 +263,10 @@ export function createApi({
   // V2-W06：游客保留期/上传与调用限额属 V04 待冻结，必须由宿主注入；
   // 未注入时使用测试保护值并标 testing:true，不冒充产品定值。
   guestLimits: injectedGuestLimits = null,
+  // V2-W07：真实异步 worker 可由宿主注入（测试可替换）；不注入时由 createApi 自建，
+  // 但**默认不自动 start**，由 server.mjs 的 listen()/close() 显式管理生命周期，
+  // 避免 W01–W06 既有测试被额外定时器/写盘影响。
+  v2Worker: injectedV2Worker = null,
 } = {}) {
   if (!store) throw new Error('API 缺少存储实例');
   // V2-W06：V04 未冻结，所有游客限额与保留期由宿主注入；默认值仅为测试保护值。
@@ -304,6 +340,11 @@ export function createApi({
   };
 
   publish.jobs = jobs;
+  // V2-W07：const 声明必须在下方提前 return publish 之前，否则被提升的函数访问时落入 TDZ。
+  // 真实异步 worker 默认不自动 start；server.mjs listen() 显式 start、close() await stop()；
+  // 测试可通过 createApp 返回的 app.v2Worker 显式 start / waitIdle。
+  const v2Worker = injectedV2Worker ?? v2CreateAsyncWorker({ store, clock, tickMs });
+  publish.v2Worker = v2Worker;
   publish.reconcilePayments = async () => {
     if (!paymentProvider) return;
     const orders = await store.read(data => Object.values(data.billing_orders).filter(o => o.real_money &&
@@ -643,6 +684,12 @@ export function createApi({
     // V2-W06：注册认领迁移、迁移查询与清理（登录后），走统一主链 + requireV2Operation。
     if (resource === 'v2' && rest[1] === 'guest') {
       return v2GuestRoute(ctx, req, rest, method, send);
+    }
+    // V2-W07：内容影响分析、高清交付、真实异步 worker。与 W01–W06 一样走统一主链
+    // （resolveContext → assertSameOrigin → assertCsrf → requireAction），
+    // 写裁决在端点内 requireV2Operation，不复制任何前置鉴权旁路。
+    if (resource === 'v2' && ['impact', 'deliveries', 'worker'].includes(rest[1])) {
+      return v2W07Route(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -9131,6 +9178,249 @@ export function createApi({
         limits: guestLimits, item_kinds: V2_GUEST_ITEM_KINDS, tables: V2_GUEST_TABLES,
         note: '游客保留期/上传与调用限额属 V04 待冻结配置；会话 ID 不是访问凭证，需保存明文凭证用于刷新恢复与注册认领。',
       });
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  // ==================== V2.0 W07：内容影响分析 / 高清交付 / 真实异步 worker ====================
+  // 全部走统一主链（resolveContext → assertSameOrigin → assertCsrf → requireAction），
+  // 写裁决在端点内 requireV2Operation；函数声明（hoist）确保在提前 return publish 之后仍可访问。
+  // 所有写操作包在单个 store.mutate；领域函数返回 {ok:false,code} 由 v2Guard 抛错整体回滚。
+  // 唯一例外：高清交付「导出失败」是正常业务结果（需落盘 failed 记录 + 释放预留），
+  // 故在 mutate 之外再抛 EXPORT_FAILED，不能靠抛错回滚把已发生的 reserve 变成悬挂。
+
+  function v2W07At() {
+    return new Date(clock());
+  }
+
+  /** 故障注入参数只在宿主显式开启 allowScenarioInjection 时生效（演示/测试环境）。 */
+  function v2W07Scenario(body, key, fallback = null) {
+    return allowScenarioInjection ? (body?.[key] ?? fallback) : fallback;
+  }
+
+  async function v2W07Route(ctx, req, rest, method, send) {
+    const at = v2W07At();
+    const parts = rest.slice(1);
+    const section = parts[0];
+    const query = new URL(req.url, 'http://localhost').searchParams;
+
+    // ---------------- 内容影响分析（R06 / T09） ----------------
+    if (section === 'impact') {
+      if (parts.length === 2 && parts[1] === 'contract') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        return send(200, {
+          module: 'V2-W07', testing: true,
+          classifications: [...V2_IMPACT_CLASSIFICATIONS],
+          classification_labels: { ...V2_IMPACT_CLASSIFICATION_LABELS },
+          fact_conflict_keys: [...V2_FACT_CONFLICT_KEYS],
+          rule_version: V2_IMPACT_RULE_VERSION, rule_note: V2_IMPACT_RULE_NOTE,
+          tables: [...V2_W07_TABLES],
+          note: '确定性依赖规则优先，AI/视觉模型未接入（model_version 恒 null）；无内容记录/未知恒为建议检查，不据无依据判无需更新。',
+        });
+      }
+      if (parts.length === 2 && parts[1] === 'requests') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'draft_and_produce');
+        const body = await readJson(req);
+        const result = await store.mutate(data => v2RequestImpactAnalysis(data, {
+          tenantId: ctx.tenantId,
+          projectId: body?.project_id ?? null,
+          contentVersions: body?.content_versions ?? [],
+          newFacts: body?.new_facts ?? {},
+          changedFields: body?.changed_fields ?? [],
+          changeVersion: body?.change_version ?? null,
+          failUntilAttempt: v2W07Scenario(body, 'fail_until_attempt', 0),
+          actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(201, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2 && parts[1] === 'contents') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2ListContents(data, ctx.tenantId));
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2 && parts[1] === 'assessments') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2ListAssessments(data, ctx.tenantId, {
+          contentVersionId: query.get('content_version_id') || null,
+          eventId: query.get('event_id') || null,
+        }));
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 4 && parts[1] === 'assessments' && parts[3] === 'waive') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        const { v2Role } = await requireV2Operation(ctx, 'publish_and_adopt');
+        const body = await readJson(req);
+        const result = await store.mutate(data => v2WaiveAssessment(data, {
+          tenantId: ctx.tenantId, assessmentId: parts[2],
+          reason: body?.reason, actorV2Role: v2Role, actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 4 && parts[1] === 'assessments' && parts[3] === 'correct') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'draft_and_produce');
+        const body = await readJson(req);
+        const result = await store.mutate(data => v2CorrectImpact(data, {
+          tenantId: ctx.tenantId, assessmentId: parts[2],
+          correctedFacts: body?.corrected_facts, newFacts: body?.new_facts,
+          correctedVersionId: body?.corrected_version_id, actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2 && parts[1] === 'export-gate') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const gate = await store.read(data => v2AssertExportable(data, {
+          tenantId: ctx.tenantId, contentVersionId: query.get('content_version_id') ?? '',
+        }));
+        return send(200, { module: 'V2-W07', gate });
+      }
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+    }
+
+    // ---------------- 高清交付（R11 / A08） ----------------
+    if (section === 'deliveries') {
+      if (parts.length === 1) {
+        requireMethod(method, ['GET', 'HEAD', 'POST']);
+        requireSession(ctx);
+        if (method === 'POST') {
+          await requireV2Operation(ctx, 'download_authorized');
+          const body = await readJson(req);
+          const result = await store.mutate(data => v2CreateDelivery(data, {
+            tenantId: ctx.tenantId,
+            contentVersionId: body?.content_version_id,
+            spec: body?.spec,
+            idempotencyKey: body?.idempotency_key ?? null,
+            failGeneration: Boolean(v2W07Scenario(body, 'fail_generation', false)),
+            fileHashOverride: v2W07Scenario(body, 'file_hash_override', null),
+            actorId: ctx.actorId, at,
+          }));
+          v2Guard(result);
+          if (result.failed) {
+            throw v2Fail('EXPORT_FAILED', '文件生成/校验失败：已释放预留，高清权益未消耗，可重试', {
+              delivery_id: result.delivery?.delivery_id ?? null,
+              consumed_hd: 0, retryable: true,
+            });
+          }
+          return send(result.idempotent ? 200 : 201, { module: 'V2-W07', ...result });
+        }
+        const result = await store.read(data => v2ListDeliveries(data, ctx.tenantId));
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2) {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2GetDelivery(data, ctx.tenantId, parts[1]));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 3 && parts[2] === 'credential') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'download_authorized');
+        const result = await store.mutate(data => v2ReissueCredential(data, {
+          tenantId: ctx.tenantId, deliveryId: parts[1], at,
+        }));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 3 && parts[2] === 'fetch') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'download_authorized');
+        const body = await readJson(req);
+        const result = await store.read(data => v2FetchDelivery(data, {
+          tenantId: ctx.tenantId, deliveryId: parts[1], token: body?.token,
+        }));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+    }
+
+    // ---------------- 真实异步 worker（P0-07 / T17） ----------------
+    if (section === 'worker') {
+      if (parts.length === 2 && parts[1] === 'state') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const pendingJobs = await store.read(data => Object.values(data.v2_worker_jobs ?? {})
+          .filter(job => job.tenant_id === ctx.tenantId && job.status === 'pending').length);
+        return send(200, {
+          module: 'V2-W07', worker: v2Worker.state(), pending_jobs: pendingJobs,
+          sources: [...V2_WORKER_SOURCES],
+          note: '单进程内真实异步事件循环；start 后后台自动 tick，不依赖手工端点。',
+        });
+      }
+      if (parts.length === 2 && parts[1] === 'jobs') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2ListWorkerJobs(data, ctx.tenantId));
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2 && parts[1] === 'runs') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2ListWorkerRuns(data, ctx.tenantId));
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 4 && parts[1] === 'jobs' && parts[3] === 'rerun') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'draft_and_produce');
+        const result = await store.mutate(data => v2RerunWorkerJob(data, {
+          tenantId: ctx.tenantId, jobId: parts[2], actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(200, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 3 && parts[1] === 'bridge') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'publish_and_adopt');
+        const body = await readJson(req);
+        const result = await store.mutate(data => v2EnqueueBridgeJob(data, {
+          tenantId: ctx.tenantId, eventId: parts[2],
+          contentVersions: body?.content_versions ?? [],
+          newFacts: body?.new_facts ?? {},
+          changedFields: body?.changed_fields ?? [],
+          changeVersion: body?.change_version ?? null,
+          failUntilAttempt: v2W07Scenario(body, 'fail_until_attempt', 0),
+          actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(201, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 3 && parts[1] === 'outbox') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'draft_and_produce');
+        const result = await store.mutate(data => v2EnqueueOutboxJob(data, {
+          tenantId: ctx.tenantId, eventId: parts[2], actorId: ctx.actorId, at,
+        }));
+        v2Guard(result);
+        return send(201, { module: 'V2-W07', ...result });
+      }
+      if (parts.length === 2 && parts[1] === 'tick') {
+        requireMethod(method, ['POST']);
+        requireSession(ctx);
+        await requireV2Operation(ctx, 'draft_and_produce');
+        const tick = await v2Worker.tickOnce();
+        return send(200, {
+          module: 'V2-W07', tick,
+          note: '手动 tick 仅用于确定性测试；worker start 后的后台自动消费不依赖此端点。',
+        });
+      }
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
     }
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   }

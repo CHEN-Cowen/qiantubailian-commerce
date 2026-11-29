@@ -513,4 +513,47 @@ export const api = {
   v2GetGuestMigration: migrationId => call(`/api/v2/guest/migrations/${encodeURIComponent(migrationId)}`),
   v2RunGuestCleanup: (body = {}) => call('/api/v2/guest/cleanup', { method: 'POST', json: body }),
   v2GuestContract: () => call('/api/v2/guest/contract'),
+
+  // V2-W07：内容影响分析（R06 / T09）、高清交付（R11）与真实异步 worker（P0-07 / T17）。
+  v2ImpactContract: () => call('/api/v2/impact/contract'),
+  /** 创建影响分析请求：content_versions 可传对象（含 depicted_facts）或已登记 id；分析失败可重跑。 */
+  v2RequestImpactAnalysis: body => call('/api/v2/impact/requests', { method: 'POST', json: body }),
+  v2ListImpactContents: () => call('/api/v2/impact/contents'),
+  v2ListImpactAssessments: (filters = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
+    const suffix = query.toString();
+    return call(`/api/v2/impact/assessments${suffix ? `?${suffix}` : ''}`);
+  },
+  /** 人工豁免仅「建议检查」可操作，需理由 + 店主/管理员权限；明确事实冲突不可仅改标签绕过。 */
+  v2WaiveImpactAssessment: (assessmentId, reason) => call(
+    `/api/v2/impact/assessments/${encodeURIComponent(assessmentId)}/waive`,
+    { method: 'POST', json: { reason } }),
+  /** 纠正依据/重做：must_update 必须提供 corrected_facts，服务端新增内容版本后重新分类。 */
+  v2CorrectImpactAssessment: (assessmentId, body) => call(
+    `/api/v2/impact/assessments/${encodeURIComponent(assessmentId)}/correct`,
+    { method: 'POST', json: body }),
+  v2ImpactExportGate: contentVersionId => call(
+    `/api/v2/impact/export-gate?content_version_id=${encodeURIComponent(contentVersionId)}`),
+  /** 高清交付：明文凭证只在创建响应出现一次；响应丢失可查询/重新签发，同规格不重复扣。 */
+  v2CreateDelivery: body => call('/api/v2/deliveries', { method: 'POST', json: body }),
+  v2ListDeliveries: () => call('/api/v2/deliveries'),
+  v2GetDelivery: deliveryId => call(`/api/v2/deliveries/${encodeURIComponent(deliveryId)}`),
+  v2ReissueDeliveryCredential: deliveryId => call(
+    `/api/v2/deliveries/${encodeURIComponent(deliveryId)}/credential`, { method: 'POST', json: {} }),
+  v2FetchDelivery: (deliveryId, token) => call(
+    `/api/v2/deliveries/${encodeURIComponent(deliveryId)}/fetch`, { method: 'POST', json: { token } }),
+  v2WorkerState: () => call('/api/v2/worker/state'),
+  v2WorkerJobs: () => call('/api/v2/worker/jobs'),
+  v2WorkerRuns: () => call('/api/v2/worker/runs'),
+  /** 失败/死信作业重跑：不重复写已成功结论、不清零、不删原始证据。 */
+  v2RerunWorkerJob: jobId => call(
+    `/api/v2/worker/jobs/${encodeURIComponent(jobId)}/rerun`, { method: 'POST', json: {} }),
+  /** 把 W03 既有 pending 影响分析事件显式纳入真实异步消费（未桥接事件保持 W03 手工 settle）。 */
+  v2BridgeCatalogEvent: (eventId, body) => call(
+    `/api/v2/worker/bridge/${encodeURIComponent(eventId)}`, { method: 'POST', json: body }),
+  v2EnqueueOutboxJob: eventId => call(
+    `/api/v2/worker/outbox/${encodeURIComponent(eventId)}`, { method: 'POST', json: {} }),
+  /** 手动 tick 仅用于确定性测试；worker start 后后台自动消费，不依赖此端点。 */
+  v2WorkerTick: () => call('/api/v2/worker/tick', { method: 'POST', json: {} }),
 };

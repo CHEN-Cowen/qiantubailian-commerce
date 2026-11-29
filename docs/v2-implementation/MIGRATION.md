@@ -1,10 +1,10 @@
 # V2.0 迁移与兼容（MIGRATION）
 
-更新：2026-11-29 16:17（含 W06 增量兼容）。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
+更新：2026-11-29 20:20（含 W07 增量兼容）。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
 依据：`../../../outputs/千图百炼V2.0-产品与开发规格/03-技术架构与数据迁移设计.md` 第 7 节；用户第五节第 14 条、第八节安全与迁移。
 
 ## 当前数据状态（F03 盘点）
-- `runtime/data.json`：`schema_version: 1`，F03 盘点时 47 个表键全部为空对象（`{}`），**本地无存量商品/作品/订单/余额/文件记录**。随 V2 增量 W02–W06 新增 23 张表（`src/store.mjs` 当前 `TABLES` 共 71 张），均由 `normalize()` 缺表补齐、**不 bump `schema_version`**，旧 data.json 可直接打开。
+- `runtime/data.json`：`schema_version: 1`，F03 盘点时 47 个表键全部为空对象（`{}`），**本地无存量商品/作品/订单/余额/文件记录**。随 V2 增量 W02–W07 新增 28 张表（`src/store.mjs` 当前 `TABLES` 共 76 张：W02 1 + W03 6 + W04 9 + W05 4 + W06 3 + W07 5），均由 `normalize()` 缺表补齐、**不 bump `schema_version`**，旧 data.json 可直接打开。
 - `runtime/blobs/`、`runtime/demo-data/`、`runtime/ai-refs/` 等目录存在；`runtime/` 已被 `.gitignore` 排除，不入 git。
 - 缺 `visual_profiles` 键时，`src/store.mjs` 的 `normalize()` 会按空表补齐，不 bump schema_version。
 - 结论：**本地无真实存量样本**；迁移演练只能使用构造的 legacy 夹具，必须标注为模拟。生产迁移的数据盘点、备份、切换与回滚均需独立授权（B04）。
@@ -65,7 +65,18 @@
 | 会话内认领迁移 vs 生产数据迁移划界 | `applyMigration` 是**同一游客会话内**的临时资产归属迁移：只产出 `id_map`/`copied`/`file_hashes` 与 `grants_issued` 标志，`private_file_copied:false`，不搬移 blob 地址、不写 legacy 商品/素材/账本表、不回填历史事实。清理只删未 `migrated_item_id` 的临时项，已迁移资产与迁移记录保留。**不等同于 P0-09 的跨模型/跨系统生产数据迁移，也不等同于 T17 迁移重跑** | W06 决策 D33/D35；`test/v2-p0-06.js` T01/T02 |
 | 统一映射未执行 | V2 游客语义与 legacy `sessions`/`frontend/home.js` 四步演示**两套并存**，不互写、不迁移；`frontend/home.js` 仍为纯内存 + sessionStorage 意图，未接入真实游客会话。跨模型统一与真实体验贯通属 P0-09/P0-10 | REQUIREMENTS-MATRIX W06 节、BLOCKERS W06-R1 |
 
-**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 **P0-09** 与发布前条件；W06 只实现游客会话内的临时资产认领，不是生产数据迁移）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、V2 双单位账本与 legacy 单单位余额的兑换映射、V2 游客链与 legacy 会话/前端演示的统一，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换）。
+## W07 已落地的增量兼容（代码级，非生产迁移）
+| 变更 | 兼容处理 | 证据 |
+|---|---|---|
+| 新增 5 张表 `v2_content_versions`/`v2_impact_assessments`/`v2_export_deliveries`/`v2_worker_jobs`/`v2_worker_runs` | `src/store.mjs` TABLES/EMPTY_DATA 增加；`normalize()` 对旧数据缺表按空表补齐，**不 bump `schema_version`**（冒烟验证 5 表齐全、schema_version 仍为 1），旧 data.json 可直接打开 | `test/v2-p0-07.js` 表断言、`createStore.init/read` 冒烟 |
+| 3 个独立 V2 模块，不改写 legacy | 新增 `src/v2/impact-analysis.mjs`/`delivery.mjs`/`async-worker.mjs`；**未改写** `src/change.mjs`/`src/depgraph.mjs`/`src/jobs.mjs`/`src/credits.mjs`/`src/pricing.mjs`，也未改写 W03 `catalog_events` 既有 `settle` 端点与 `writePublishedVersion` 发布行为；W07 全部读写落在 5 张新表 + 复用 W04 `appendV2Entry`（`hd_download` 单位）、`publishOutboxEvent`（幂等发布），legacy 商品/素材/账本/任务/变更单表不被回填或迁移 | `test/v2-p0-03.js`/`test/v2-p0-04.js` 归档·失败·分账用例不变；三组回归 534 项 / 0 fail |
+| W03/W04 事件语义兼容（显式纳管，不自动扫描） | 真实异步 worker **只消费 `v2_worker_jobs`**，绝不自动扫描 W03 发布产生的 `catalog_events`（其 payload 无 W07 标记），W03 手工 settle 与 `test/v2-p0-03.js` 归档/失败用例保持不变；W03 既有 pending 事件须经 `POST /api/v2/worker/bridge/:eventId` **显式桥接**（复用 `requestImpactAnalysis` 传 `eventId`，不重复写结论），W04 outbox 须经 `POST /api/v2/worker/outbox/:eventId` **显式纳管**、消费只调 `publishOutboxEvent` 幂等发布不改 W04 语义；`tickOnce` 先 `store.read` 判有无待消费作业，**无作业不触发写盘**，W01–W06 回归零副作用 | `test/v2-p0-07.js` W03 兼容断言：注入无 W07 标记的 W03 风格 pending 事件，`waitIdle` 后仍 `pending`、无对应评估；W07 决策 D40/D41、X25 |
+| 错误码分表扩展，不动 R10 | `src/v2/error-contract.mjs` 新增 `IMPACT_ERROR_CATALOG`(16)/`DELIVERY_ERROR_CATALOG`(5)/`WORKER_ERROR_CATALOG`(6) 三分表并接入 `lookupErrorCode`；`ERROR_CATALOG` 的 R10 十三码键集合**保持不变**；`EXPORT_FAILED`/`INSUFFICIENT_CREDITS`/`LEASE_HELD`/`FENCING_TOKEN_REJECTED` 复用既有码 | `test/v2-p0-07.js` 契约断言、W07 决策 D43 |
+| worker 生命周期与既有 `jobs` 并存 | `src/server.mjs` 在 `listen()` 中 `api.jobs.start()` 后显式 `api.v2Worker.start()`；`close()` 顺序 `api.jobs.stop()` → `api.v2Worker?.stop?.()`（await 在途 `Promise.allSettled`，复用 `jobs.mjs` 范式）→ `paymentRecovery` → `api.drain?.()`；未 listening 分支同样收口。**不新起子进程、不改 `src/jobs.mjs` 的 exports 与状态机**，W07 worker 是同一进程内独立事件循环 | `src/server.mjs`、`test/v2-p0-07.js` 真实异步自动消费用例、三组回归无退化 |
+| T17 重跑范围（划界，不冒充生产迁移演练） | 只实现 **事件/作业消费失败重跑**：failed/dead_letter 作业置回 pending，但**不清零** `attempts`/`lease_epoch`/history、**不删** `v2_impact_assessments`/`v2_worker_runs`（原始证据保留），同 attempt 不重复写结论；已成功作业拒 `WORKER_JOB_ALREADY_SUCCEEDED`；跨租户/未知作业 404。**生产数据迁移重跑仍属 P0-09，本包未执行、不得冒充迁移演练** | W07 决策 D42、BLOCKERS W07-R5、`test/v2-p0-07.js` T17 用例 |
+| 统一映射未执行 | V2 影响分析/高清交付/worker 链与 legacy `change.mjs`/`depgraph.mjs`/`catalog_events` 手工 settle、`src/jobs.mjs` 旧状态机 **两套语义并存**，不互写、不迁移；真实高清文件生成/对象存储/CDN、真实 OCR/视觉模型、独立多写进程/进程级 kill 崩溃恢复（W04-R3/X16）、影响分析/交付界面贯通（P0-10）均未实现或未验证 | REQUIREMENTS-MATRIX W07 节、VALIDATION W07 边界、BLOCKERS W07-R1..R6 |
+
+**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 **P0-09** 与发布前条件；W06 只实现游客会话内的临时资产认领、W07 只实现事件/作业消费重跑，二者都不是生产数据迁移）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、V2 双单位账本与 legacy 单单位余额的兑换映射、V2 游客链与 legacy 会话/前端演示的统一、V2 影响分析/交付/worker 链与 legacy 变更·依赖·手工 settle 的统一，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换；T17 生产迁移重跑须在 P0-09 演练中另行验证）。
 
 ## 执行顺序（03 文档 7.2）
 1. 只读盘点运行路径、数据/文件数量、哈希、租户、余额、订单状态、运行任务与配置 → 保留源备份与清单。

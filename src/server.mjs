@@ -173,6 +173,8 @@ export function createApp({
   return {
     server,
     jobs: api.jobs,
+    // V2-W07：测试可通过 app.v2Worker 显式 start / waitIdle / stop 观察真实异步消费。
+    v2Worker: api.v2Worker,
     // 测试挂钩：集成测试用 store.mutate 模拟崩溃现场（如变更项已认领但子任务未落库）
     store,
     listen() {
@@ -181,6 +183,10 @@ export function createApp({
         const onListen = () => {
           server.off('error', onError);
           api.jobs.start();
+          // V2-W07：真实异步 worker 与 jobs 同在 listen 时启动；start 后由进程内事件循环
+          // 后台自动 tick 消费持久化作业，无需手工端点。createApi 内默认不自动 start，
+          // 避免给 W01–W06 既有测试引入额外定时器/写盘。
+          api.v2Worker.start();
           const recover = () => {
             if (!paymentRecovery) paymentRecovery = api.reconcilePayments().catch(() => {}).finally(() => { paymentRecovery = null; });
           };
@@ -197,8 +203,10 @@ export function createApp({
       clearInterval(paymentTimer);
       closing = new Promise((resolve, reject) => {
         if (!server.listening) {
-          // 同样要等飞行中的 tick 收尾
-          Promise.resolve(api.jobs.stop()).then(() => resolve(), () => resolve());
+          // 同样要等飞行中的 tick 收尾：先 jobs，再 W07 异步 worker（stop 内部 await 在途 Promise）。
+          Promise.resolve(api.jobs.stop())
+            .then(() => api.v2Worker?.stop?.())
+            .then(() => resolve(), () => resolve());
           return;
         }
         const timer = setTimeout(() => {
@@ -208,9 +216,10 @@ export function createApp({
         timer.unref();
         server.close(error => {
           clearTimeout(timer);
-          // 顺序很重要：先停调度并等飞行中的 tick 收尾，再排空写队列，
-          // 最后调用方才能安全清理数据目录
+          // 顺序很重要：先停 jobs 与 W07 异步 worker 并等各自在途 tick 收尾，
+          // 再等对账、再排空写队列，最后调用方才能安全清理数据目录。
           Promise.resolve(api.jobs.stop())
+            .then(() => api.v2Worker?.stop?.())
             .then(() => paymentRecovery)
             .then(() => api.drain?.())
             .then(() => { error ? reject(error) : resolve(); })

@@ -186,6 +186,49 @@ export const GUEST_ERROR_CATALOG = Object.freeze({
   GUEST_MIGRATION_AWAITING_TASKS: Object.freeze({ status: 409, action: '存在运行中的游客任务，迁移暂缓；待任务终态后自动续跑', retryable: true }),
 });
 
+/**
+ * W07：内容影响分析的业务错误码（R06 / T09）。
+ * 与 R10 十三码及 W02–W06 扩展码分表登记，保持 R10 注册表键集合稳定（W01 有断言）。
+ * 导出闸口三类阻断分别对应：待分析 / 需人工复核 / 事实冲突（明确冲突不得靠豁免绕过）。
+ */
+export const IMPACT_ERROR_CATALOG = Object.freeze({
+  IMPACT_CONTENT_ID_REQUIRED: Object.freeze({ status: 422, action: '登记内容版本必须提供 content_version_id', retryable: true }),
+  IMPACT_DEPICTED_FACTS_INVALID: Object.freeze({ status: 422, action: 'depicted_facts 必须是对象', retryable: true }),
+  IMPACT_CONTENT_DUPLICATE: Object.freeze({ status: 409, action: '该内容版本已登记；替换请登记新版本，历史版本保留', retryable: false }),
+  IMPACT_REQUEST_INVALID: Object.freeze({ status: 422, action: '影响分析请求需提供内容版本列表与合法事实对象', retryable: true }),
+  IMPACT_ASSESSMENT_NOT_FOUND: Object.freeze({ status: 404, action: '确认评估结论 ID 或返回影响列表重新选择', retryable: false }),
+  IMPACT_WAIVER_FORBIDDEN: Object.freeze({ status: 403, action: '人工豁免只能由店主或管理员完成', retryable: false }),
+  IMPACT_FACT_CONFLICT_WAIVER_FORBIDDEN: Object.freeze({ status: 409, action: '明确事实冲突不能仅改标签绕过，请纠正依据或重做后重新评估', retryable: false }),
+  IMPACT_WAIVER_NOT_ALLOWED: Object.freeze({ status: 409, action: '只有建议检查项可人工豁免', retryable: false }),
+  IMPACT_WAIVER_REASON_REQUIRED: Object.freeze({ status: 422, action: '人工豁免需填写不少于 8 个字的理由并留审计', retryable: true }),
+  IMPACT_ALREADY_SETTLED: Object.freeze({ status: 409, action: '该结论已有人工处置，不能重复豁免', retryable: false }),
+  IMPACT_CORRECTION_INVALID: Object.freeze({ status: 422, action: '纠正依据必须提供 corrected_facts 对象', retryable: true }),
+  IMPACT_CONTENT_NOT_FOUND: Object.freeze({ status: 404, action: '找不到该内容版本，请返回内容列表确认', retryable: false }),
+  IMPACT_ANALYSIS_PENDING: Object.freeze({ status: 409, action: '分析期间显示待分析，不视为无需更新；请等待异步分析完成或重跑', retryable: true }),
+  IMPACT_CONFLICT_EXPORT_BLOCKED: Object.freeze({ status: 409, action: '事实冲突旧图禁止作为当前商品内容新导出；可查看历史或纠正依据后重评', retryable: false }),
+  IMPACT_REVIEW_REQUIRED: Object.freeze({ status: 409, action: '建议检查项需人工复核或豁免后才能导出', retryable: true }),
+  IMPACT_ANALYSIS_TRANSIENT_FAILURE: Object.freeze({ status: 503, action: '影响分析暂时失败，事件保持待分析，可对失败作业发起重跑', retryable: true }),
+});
+
+/** W07：高清交付的业务错误码（R11 / A08）；EXPORT_FAILED 与 INSUFFICIENT_CREDITS 复用 R10 已登记码。 */
+export const DELIVERY_ERROR_CATALOG = Object.freeze({
+  DELIVERY_SPEC_INVALID: Object.freeze({ status: 422, action: '导出规格需提供正整数 width/height 与合法 format', retryable: true }),
+  DELIVERY_NOT_FOUND: Object.freeze({ status: 404, action: '确认 delivery_id 或返回交付列表查询', retryable: false }),
+  DELIVERY_NOT_SUCCEEDED: Object.freeze({ status: 409, action: '该交付未成功，不能取件或重新签发凭证；失败交付可重试', retryable: false }),
+  DELIVERY_CREDENTIAL_REQUIRED: Object.freeze({ status: 422, action: '取件必须提供一次性交付凭证', retryable: true }),
+  DELIVERY_CREDENTIAL_INVALID: Object.freeze({ status: 403, action: '交付凭证不正确，可重新签发；只存哈希、明文不落盘', retryable: true }),
+});
+
+/** W07：真实异步 worker 的业务错误码（P0-07 / T17）；LEASE_HELD 与 FENCING_TOKEN_REJECTED 复用 W04 LEDGER 表已登记码。 */
+export const WORKER_ERROR_CATALOG = Object.freeze({
+  WORKER_JOB_NOT_FOUND: Object.freeze({ status: 404, action: '确认作业 ID 或返回作业列表重新选择', retryable: false }),
+  WORKER_JOB_NOT_RERUNNABLE: Object.freeze({ status: 409, action: '只有失败或死信作业可重跑，进行中/已成功作业不可重跑', retryable: false }),
+  WORKER_JOB_ALREADY_SUCCEEDED: Object.freeze({ status: 409, action: '该作业已成功，重跑不会重复写结论或重复结算', retryable: false }),
+  WORKER_EVENT_NOT_FOUND: Object.freeze({ status: 404, action: '确认事件 ID 或返回事件列表查询', retryable: false }),
+  WORKER_EVENT_NOT_PENDING: Object.freeze({ status: 409, action: '只有待处理的影响分析事件可桥接；已结算事件请新建分析请求', retryable: false }),
+  WORKER_UNEXPECTED_ERROR: Object.freeze({ status: 502, action: '异步消费异常已落盘为失败作业，原始证据保留，可重跑', retryable: true }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -200,6 +243,9 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(LEDGER_ERROR_CATALOG, code)) return LEDGER_ERROR_CATALOG[code];
   if (Object.hasOwn(ASSET_ERROR_CATALOG, code)) return ASSET_ERROR_CATALOG[code];
   if (Object.hasOwn(GUEST_ERROR_CATALOG, code)) return GUEST_ERROR_CATALOG[code];
+  if (Object.hasOwn(IMPACT_ERROR_CATALOG, code)) return IMPACT_ERROR_CATALOG[code];
+  if (Object.hasOwn(DELIVERY_ERROR_CATALOG, code)) return DELIVERY_ERROR_CATALOG[code];
+  if (Object.hasOwn(WORKER_ERROR_CATALOG, code)) return WORKER_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

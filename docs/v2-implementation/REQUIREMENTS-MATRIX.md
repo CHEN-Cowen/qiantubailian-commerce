@@ -1,6 +1,6 @@
 # V2.0 需求实现映射（REQUIREMENTS-MATRIX）
 
-更新：2026-11-29 16:17（含 W06 后的状态更新节）。R 编号 → 实现位置 → 验收用例 → 结果。
+更新：2026-11-29 20:20（含 W06 后的状态更新节 + 下方「W07 后的状态更新」专节，该节优先于上方表格对应行）。R 编号 → 实现位置 → 验收用例 → 结果。
 **判定纪律**：表名/接口/页面存在 ≠ 功能完成；须追踪真实调用链与持久化。状态：已实现且有验证证据 / 已有基础需扩展 / 尚未实现 / 外部条件阻塞 / 部分完成。
 
 规格链接：`../../../outputs/千图百炼V2.0-产品与开发规格/02-PRD-千图百炼V2.0.md`、`04-P0-P1-P2实施计划与验收矩阵.md`。
@@ -25,7 +25,8 @@
 - 已验证可复用：额度预留/捕获/释放 + FEFO + 唯一操作键幂等；任务 unknown 不重提/取消迟到不复活/重启恢复；乐观锁版本链 + 内容哈希冻结；确定性依赖图与影响分析；会话/CSRF/租户隔离/角色矩阵服务端裁决。
 - W01/W02/W03 已新增：异常码注册表（R10 13 码 + W02 身份码 + W03 catalog 扩展码）、三角色矩阵与身份邀请领域模块、`invitations` 表、`tenant.workspace_type`、`member.v2_role`、`requireAction` 三角色叠加层、V2 邀请/成员/空间端点；`spu-sku.mjs` + `change-order-v2.mjs` + 6 张商品档案表 + `/api/v2/catalog/*` 端点（三态继承、固化有效值快照、四态变更单、乐观锁发布带差异、恢复新版本、软删除）。
 - W06 已新增：独立游客领域模块 `guest-session.mjs` + 3 张 `v2_guest_*` 表 + 9 个 `/api/v2/guest/*` 端点 + `GUEST_ERROR_CATALOG` 19 码；凭证只存哈希、ID 不能当凭证、V04 配置注入 `testing:true`、演示与真实分开；认领同事务锁定 + `migration_job`、ID 映射/哈希核对/断点续跑/权益只发一次/运行任务暂缓、A03 默认个人空间；清理两阶段 + 迁移/运行任务延期 + 已迁移资产保留。
-- 尚未实现：`workspace_id` 统一字段（workspace_type 只是类型标注）、订阅与权益分账（P0-08）、店主转让端点、**V2 与 legacy 商品/素材/账本/状态机/游客语义统一映射（P0-09）、影响分析事件真实异步 worker 与重跑端点、解除归档端点、AI 检查真实接入、真实 OCR/视觉模型与文件安全扫描**、V04 游客保留期/限额/恢复手段冻结与真实定时清理、前端演示接入真实游客会话。W03 已建商品档案 6 表、W04 已建账本/任务/outbox 9 表（含租约与 fencing token、`reconcile_required` 持久化）、W05 已建素材 4 表、W06 已建游客 3 表；上文「全仓 0 命中」的历史表述已不适用。
+- 尚未实现：`workspace_id` 统一字段（workspace_type 只是类型标注）、订阅与权益分账（P0-08）、店主转让端点、**V2 与 legacy 商品/素材/账本/状态机/游客/影响分析/交付语义统一映射（P0-09）、解除归档端点、AI 检查真实接入、真实 OCR/视觉模型与文件安全扫描、真实高清文件生成与对象存储/CDN、批量影响分析/AI 辅助/预算分批（P1-05）**、V04 游客保留期/限额/恢复手段冻结与真实定时清理、前端演示接入真实游客会话。**W07 已建立单进程内真实异步事件循环 worker 与事件/作业重跑端点**（见下方 W07 节），但独立多写进程/进程级崩溃恢复（W04-R3）与 T17 生产数据迁移重跑（P0-09）仍未验证。W03 已建商品档案 6 表、W04 已建账本/任务/outbox 9 表、W05 已建素材 4 表、W06 已建游客 3 表、W07 已建影响分析/交付/worker 5 表；上文「全仓 0 命中」的历史表述已不适用。
+- W07 已新增：`impact-analysis.mjs`（R06 三分类确定性规则 + append-only 评估 + 豁免/纠正 + 导出闸口）、`delivery.mjs`（R11 高清交付预留/校验/凭证/结算 + 同规格幂等重取 + 导出失败 release）、`async-worker.mjs`（真实异步消费 + 租约/fencing + 失败重跑 + tick 审计）、5 张 `v2_*` 表、`IMPACT`/`DELIVERY`/`WORKER` 三分表错误码、19 个 `/api/v2/{impact,deliveries,worker}/*` 端点、`frontend/api.js` 16 封装、`server.mjs` worker 生命周期。
 - 外部条件阻塞：真实 Seedream 密钥与验收、微信商户资质与 APIv3 证书、OCR/视觉评审模型、邮件服务（password-reset 为 501 失效入口）、平台官方规则（内置基线 `verified:false`）。详见 BLOCKERS.md。
 
 ## T01–T24 状态
@@ -103,3 +104,19 @@
 | R03/R04/R05/R06/R07/R08/R09/R11/R12 | 未变化（本包无商品/素材/账本/生产链/界面改动） | — | — | 保持既有状态 |
 
 **如实边界（不得宣称已解决）**：① W06 的 V2 游客链与 legacy `sessions`/`accounts` 及 `frontend/home.js` 四步演示是**两套并存语义**，V2 端点不改写 legacy 注册主流程，前端演示未接入真实游客会话；② **V04 保留期/上传/调用限额/恢复手段未冻结**，当前 `guestLimits` 由宿主注入、缺省测试保护值并标 `testing:true`，**无真实定时清理进程、无凭证找回/恢复链路**；③ `applyMigration` 只产出 ID 映射与 `sha256` 核对，`private_file_copied:false`、`grants_issued` 只置标志不真实发放，**未接真实对象存储/文件复制/权益账本**；④ 清理是显式调用的两阶段动作（过期先 `pending`、`confirm:true` 才删未迁移临时项），**不是生产调度器**；⑤ 双账户并发恰一成功、清理与认领并发不丢均在**单进程 JSON `store.mutate` 串行化**前提下验证，多进程/事务数据库并发未验证；⑥ 全量 `npm test`、浏览器走查、真实模型/支付/生产迁移均未验证。
+
+## W07 后的状态更新（2026-11-29，本节优先于上方表格对应行）
+| 编号 | 更新后状态 | 新增实现位置 | 验收证据 | 结果 |
+|---|---|---|---|---|
+| R06 | **部分完成（W07 建立独立 V2 内容影响分析链：三分类确定性规则、append-only 评估、人工豁免/纠正、导出闸口、真实异步消费；与 legacy `depgraph.mjs`/`change.mjs` 规则两套并存）** | `src/v2/impact-analysis.mjs`、`src/v2/async-worker.mjs`；`src/store.mjs` 的 `v2_content_versions`/`v2_impact_assessments`/`v2_worker_jobs`/`v2_worker_runs`；`src/api.mjs` `/api/v2/impact/*` 与 `/api/v2/worker/*`；`src/v2/error-contract.mjs` `IMPACT_ERROR_CATALOG` 16 码 | `test/v2-p0-07.js` 16/16（10 领域 + 6 HTTP）+ 三组回归 534 项 / 533 pass / 0 fail / 1 skipped | **T09 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；R06 整体仍部分完成（真实视觉/OCR 比对、AI 辅助、批量分析、统一映射未做） |
+| R04 | **部分完成（W07 补齐影响分析事件的真实异步消费与失败重跑；发布事实不被异步处理改变；解除归档端点与真实 AI 检查仍未做）** | `src/v2/async-worker.mjs`（`claimJob`/`assertFencing`/`processJob`/`commitJob`/`failJob`/`rerunJob`）、`src/server.mjs` worker start/stop | W03 未桥接 pending 事件在 `waitIdle` 后仍 pending（兼容断言）；W07 请求事件自动 settle `done`；失败事件保持 pending 待恢复 | 部分完成 |
+| R11 | **部分完成（W07 建立高清交付链：权限+当前内容有效性→预留 `hd_download`→生成/校验→可重取凭证→结算；同规格不重扣、响应丢失可重取、导出失败不扣高清、事实冲突旧图不得导出）** | `src/v2/delivery.mjs`（复用 W04 `appendV2Entry` reserve/capture/release）、`src/store.mjs` `v2_export_deliveries`、`src/api.mjs` `/api/v2/deliveries/*`、`DELIVERY_ERROR_CATALOG` 5 码 | `test/v2-p0-07.js`：capture 只 1 条（同规格重放 + 幂等键）、`EXPORT_FAILED` 502 + release 回款 + consumed 不增、凭证只存哈希、错误 token 403 | **T14 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；订阅/套餐/支付/到期降级（T13/T15，P0-08）仍未实现，高清次数为内部演示权益 |
+| R10 | 保持 W01/W04 契约；W07 新增 `IMPACT`/`DELIVERY`/`WORKER` 三分表并接入 `lookupErrorCode`，**R10 十三码键集合不变** | `src/v2/error-contract.mjs` | `test/v2-p0-07.js` 第 1 项断言 13/16/5/6 码与 `EXPORT_FAILED` 502 | 通过（静态 + 领域） |
+| R12 | 保持既有状态（W07 的「待分析 / 检查失败 / 基准过期」由 `catalogStateRoute` 事件状态与 worker 作业状态体现，**界面贯通属 P0-10 未做**） | `src/v2/async-worker.mjs` 作业状态 + `catalog_events` 状态 | `test/v2-p0-07.js` 失败重跑用例：失败事件保持 pending、成功后恢复 done | 部分完成 |
+| T09 | **已实现且有验证证据（HTTP 级 + 领域级，W07）** | `classifyContent` 事实冲突优先、`assertExportable` 导出闸口、`correctImpact` 纠正依据重做 | 容量改变 + 旧图含原容量 → `must_update` + `hit_fields=['容量']`；导出闸口 `IMPACT_CONFLICT_EXPORT_BLOCKED`；历史内容版本与快照保留可读；豁免事实冲突被 `IMPACT_FACT_CONFLICT_WAIVER_FORBIDDEN` 拒绝；纠正后 `facts_consistent → no_update` 可导出 | 通过（模拟） |
+| T14 | **已实现且有验证证据（HTTP 级 + 领域级，W07）** | `createDelivery`/`reissueCredential`/`fetchDelivery` | 全链 201 + `charged:true`；同规格重放 `charged:false`；凭证重签发 + 取件成功 / 错误 token 403；`EXPORT_FAILED` 502 不扣高清且 release 回款；失败后重试成功 | 通过（模拟） |
+| T17 | **部分完成（W07 已验证事件/影响分析作业失败重跑：不重复、不伪造、不清零、未知隔离、原始证据保留、事件恢复；生产数据迁移重跑属 P0-09 未做）** | `rerunJob`（已成功拒 `WORKER_JOB_ALREADY_SUCCEEDED`、failed/dead_letter 置回 pending 但保留 history/attempts/runs）、`processJob`（同 attempt 不重复写评估）、`commitJob`/`failJob` fencing 校验 | `test/v2-p0-07.js`：首跑 failed（assessments=0、事件 pending）→ rerun → 自动消费成功（assessments=1、runs=2、history 含 rerun、事件 done）；迟到旧 token `FENCING_TOKEN_REJECTED` 且不落盘 run | 部分完成（模拟） |
+| R02/T03/T04 | 保持 W02–W06 已验收状态；W07 新增 impact/deliveries/worker 端点的未认证 401、CSRF 拒绝、跨租户 403/404、编辑人员 `publish_and_adopt` 403 负例 | `src/api.mjs` `v2W07Route` 走统一主链 + `requireV2Operation` | `test/v2-p0-07.js` 第 11 项 | 通过（模拟） |
+| R03/R05/R07/R08/R09 | 未变化（本包无商品档案/素材/生产链/局部编辑/审核改动） | — | — | 保持既有状态 |
+
+**如实边界（不得宣称已解决）**：① W07 的 V2 影响分析/交付链与 legacy `src/change.mjs`/`src/depgraph.mjs` 影响规则、`src/jobs.mjs` exports（固定 URL、无权益/凭证/预留结算）是**两套并存语义**，不改写 legacy，统一映射属 P0-09；② 三分类基于**确定性字段规则**（容量/净含量/数量/规格/包装/颜色/尺寸等），**未接真实视觉比对/OCR/AI 模型**（`model_version` 恒 null），复杂画面文字/构图变化仍需人工复核，批量影响分析/AI 辅助/只重试失败项/预算分批属 **P1-05** 未做；③ 高清交付文件为**确定性哈希引用、标 `testing:true`**，未接真实高清文件生成/对象存储/CDN，高清次数为内部演示权益非真实货币或可购买套餐；④ **真实异步 worker 是单进程内事件循环**（`setTimeout` 后台 tick + `store.mutate` 串行化），**独立多写进程 / 进程级 kill 崩溃恢复未验证**（W04-R3/X16）；启动于 `server.mjs listen()`、`close()` await `stop()`，无作业时 `tickOnce` 只读不写盘以保证 W01–W06 回归零副作用；⑤ worker **只消费 `v2_worker_jobs`**，W03 发布产生的 `catalog_events` 须 `/api/v2/worker/bridge/:eventId` 显式桥接，W04 outbox 事件须 `/api/v2/worker/outbox/:eventId` 显式纳管，未桥接事件保持 W03 手工 settle 行为；⑥ **T17 本轮只覆盖事件/作业消费重跑**，本地无存量样本，**生产数据迁移重跑属 P0-09**，未冒充生产迁移演练；⑦ `EXPORT_FAILED` 为 R10 定义的 502，`api.mjs` 既有逻辑对 status≥500 的 ApiError 打日志堆栈（非 W07 缺陷）；⑧ 全量 `npm test` 未跑（三组回归实为 52 文件全量清单分三组）、浏览器走查、真实模型/支付/生产迁移、多进程事务并发边界均未验证。
