@@ -1,12 +1,12 @@
 # V2.0 验证记录（VALIDATION）
 
-更新：2026-11-29 14:22（补 W04 验证证据与干净回归汇总）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
+更新：2026-11-29 15:12（补 W05 验证证据与 503 项干净回归汇总）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
 
 ## 环境
 | 项 | 值 |
 |---|---|
 | 工作副本 | `E:/游戏/千图百炼/qiantubailian-commerce` |
-| 分支 / HEAD | `product-rebuild-20261107` / `5e459a642da9d61ee7d904fa809d15de9c767998`（W01–W03 已入库；W04 改动在工作区未提交） |
+| 分支 / HEAD | `product-rebuild-20261107` / `79fe8ed0561c61a6283fb3b950509b4e759b09c3`（W01–W03 在 `5e459a6`、W04 在 `79fe8ed` 已入库；W05 改动在工作区未提交） |
 | OS / Shell | Windows / Git Bash |
 | Node | 托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2） |
 | 依赖 | sharp、qrcode（`npm ci` 已安装）；前端原生 ESM 无打包 |
@@ -131,6 +131,36 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 - 与长指令「全量 npm test 在代理沙箱会因 safe-delete shim 卡死，跑受影响子集并如实标注」属同一已知环境限制；W03 时三组 477 项未触发，差异在护栏 state/时机。
 
 未验证：全量 `npm test`（沙箱限制，全量证据由用户本机补齐）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、**真实异步 worker 进程**（崩溃恢复为可注入 clock + 显式持久化动作的模拟故障注入，非进程级实测；D24/X17）、真实模型、真实支付、生产迁移、**多进程/事务数据库并发边界**（单进程 JSON `store.mutate` 串行化，T10 并发不超花仅在该前提下成立；X16）、订阅周期/支付核验/到期降级（P0-08）、V2 与 legacy 账本/状态机统一（P0-09）。
+
+## W05 验证证据（2026-11-29，素材来源约束 R05/T08，工作区未提交）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 语法与导入 | `node --check` 4 个改动模块；`node -e "import('./src/api.mjs')"` | 全部通过 | 静态检查 |
+| 新增表兼容 | `createStore.init/read` 冒烟 | 4 张 `v2_*` 表齐全，`schema_version` 仍为 1，旧 data.json 可直接打开 | 模拟 |
+| 领域冒烟 | `node --input-type=module -e` 领域级 R05/T08 全链 | 全部通过（T08 两拒绝、正交维度、六态引用闸口、事实依据、替换旧版不变、跨租户 404、跨商品冲突确认、依赖+归档、AI 引用、失败版本不可引用） | 真实代码行为 + 构造 PNG |
+| HTTP 冒烟 | 注册→create→list→detail→contract→begin→complete→replace→私有内容→归档→跨租户/坏文件/权限 | 全链通过（修复 `listAssets` 遮蔽后） | 本地 HTTP 集成，模拟 |
+| 新增验收 | `node --test test/v2-p0-05.js` | **14 项，14 pass / 0 fail**（首跑 13/14，修真实路由缺陷后复跑） | 模拟：本地临时数据目录 + 真实 HTTP/真实代码行为 + 构造 PNG；无真实费用 |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js … test/visual-profile.js`（含 `test/v2-p0-05.js`，15 文件） | **157 项，156 pass / 0 fail / 1 skipped** | 模拟；无退化 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js … test/e07.js`（17 文件） | **159 项，159 pass / 0 fail** | 模拟；无退化 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/visual-strategy.js`（18 文件） | **187 项，187 pass / 0 fail** | 模拟；无退化 |
+| 合计 | 三组（与 W04 相同文件组合与并发度，G1 增 `test/v2-p0-05.js`） | **503 项，502 pass / 0 fail / 1 skipped**（较 W04 基线 489 项 +14 且全 pass） | 模拟；**无退化** |
+
+三组回归仅在**测试子进程**内联 `export CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`（沿用 W04 已验证的处理方式，属测试运行环境配置，不改产品代码、不删测试、不降断言、不动用户文件）；结果 `not ok` 行三组均为 0，无 `hookFailed`。`RUN_AT=2026-11-29 15:12:32`，日志 `/tmp/w05-g{1,2,3}.log`、单测日志 `/tmp/w05-test1.log`（首跑 13/14）与 `/tmp/w05-test2.log`（复跑 14/14）。
+
+覆盖范围（真实代码行为，非演示结果）：
+- **正交维度**：来源类型（`product_fact`/`visual_reference`/`production_reference`）与职责（`subject`/`packaging`/`detail`/`other`）独立校验，非法组合 `ASSET_SOURCE_TYPE_INVALID`/`ASSET_ROLE_INVALID`。
+- **T08 边界**：AI 内容写入正式商品素材（`AI_CONTENT_AS_FACT_FORBIDDEN`）、自动填商品事实（`AI_FACT_AUTO_FILL_FORBIDDEN`）、把 AI 引用升级为事实依据（`AI_REFERENCE_NOT_FACT`）三类拒绝；`recordAiReference` 固定 `ai_generated`/`not_fact`/`promoted_to_asset=false`，只写 `v2_ai_references` 并保留 AI 来源与原商品关系。
+- **六态与引用**：`begin` 签发 `validating` 版本不可引用（`ASSET_VERSION_NOT_REFERENCEABLE`），`complete` 服务端校验后标 `succeeded` 并推进 `current_version`，`fail` 标 `failed` 且不推进指针；多次 `begin`/失败版本按最大版本+1 分配不撞号（测试断言版本序列 `[1,2,3]`）。
+- **append-only 与依赖**：替换只新增版本、旧版 `sha256`/状态/文件不变，引用固定 `version_id`；有依赖素材先软删除归档、`physical_delete=false`、归档后新引用被拒；事实依据只认 `product_fact`。
+- **私有与隔离**：`/api/v2/assets/versions/:vid/content` 只返回内部 `object_key`/`sha256` + `no-store` + `X-V2-Private-Asset`，不生成公开 URL；跨租户按 404 不泄漏存在性；坏文件/声明类型不一致被 `ASSET_FILE_INVALID`/`UPLOAD_INVALID` 拒绝。
+- **跨商品引用**：无用途 `ASSET_CROSS_PRODUCT_PURPOSE_REQUIRED`、有用途但未确认 `ASSET_CROSS_PRODUCT_CONFLICT`、显式 `conflict_checked:true` 才放行并标 `cross_product=true`；服务端不假装做过 AI/人工冲突检查。
+- **权限负例**：未认证 401、写操作 `requireV2Operation` 角色裁决、跨租户 404。
+
+首跑 13/14，1 项失败的处理如实记录：
+1. **真实实现缺陷**：`v2AssetRoute` 的 complete 分支条件写作 `parts.length === 4 && parts[2] === 'versions'`，而 `/api/v2/assets/:assetId/versions/:versionId/complete` 的 `parts=[assetId,'versions',versionId,'complete']`，`parts[2]` 实为 versionId，条件恒不成立落到末尾 404 → **修实现**为 `parts[1] === 'versions'`、`versionId` 取 `parts[2]`，复跑 14/14。**没有删除或降低关键断言**。
+2. 此前 HTTP 冒烟阶段的**真实实现缺陷**：`createApi` 内 legacy `listAssets` 遮蔽 W05 同名导入 → 导入改别名 `listV2Assets`（DECISIONS X19）；`ASSET_ROLES` 重复声明 → 别名 `V2_ASSET_ROLES`（X20）；分段版本号撞号 → `nextAssetVersion` 按最大版本+1（D27）。均为实现修复，非测试放宽。
+
+未验证：全量 `npm test`（沙箱限制，全量证据由用户本机补齐）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实 OCR/视觉模型与病毒扫描、真实对象存储/CDN、真实分片传输/断点续传、AI 结果正式发布为商品内容的生产链、上传上限冻结（V04）、真实模型、真实支付、生产迁移、多进程/事务数据库并发边界、V2 与 legacy 素材模型统一（P0-09）。
 
 ## 纪律
 - 现有测试失败须区分历史问题与本次回归，记录依据；**不得删除测试、降低关键断言或仅更新快照掩盖失败**。

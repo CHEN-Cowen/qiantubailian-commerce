@@ -58,6 +58,9 @@ const TABLES = Object.freeze([
   'v2_quotes',
   // V2-W04：统一七态任务、交付项、尝试记录、事务事件 outbox（与 legacy runs/events 并存）
   'v2_tasks', 'v2_task_items', 'v2_task_attempts', 'v2_outbox_events',
+  // V2-W05：素材来源约束（来源类型×职责、授权、版本 append-only、引用依赖、AI 内容引用）
+  // 与 legacy assets 单表并存，不改写历史任务依据；旧数据缺表按空表补齐。
+  'v2_source_assets', 'v2_asset_versions', 'v2_asset_dependencies', 'v2_ai_references',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -84,6 +87,7 @@ const EMPTY_DATA = () => ({
   v2_ledger_accounts: {}, v2_ledger_lots: {}, v2_ledger_entries: {}, v2_ledger_reservations: {},
   v2_quotes: {},
   v2_tasks: {}, v2_task_items: {}, v2_task_attempts: {}, v2_outbox_events: {},
+  v2_source_assets: {}, v2_asset_versions: {}, v2_asset_dependencies: {}, v2_ai_references: {},
 });
 
 function normalize(raw) {

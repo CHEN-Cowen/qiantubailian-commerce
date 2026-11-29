@@ -132,6 +132,32 @@ export const LEDGER_ERROR_CATALOG = Object.freeze({
   COST_VALUE_INVALID: Object.freeze({ status: 422, action: '成本金额必须是非负整数分或留空（未知），不得填零冒充真实成本', retryable: true }),
 });
 
+/**
+ * W05：素材来源约束、上传状态机、引用与 AI 内容裁决的业务错误码。
+ * 与 R10 十三码、W02 身份码、W03 catalog 码、W04 ledger 码分表登记，
+ * 保持 R10 注册表键集合稳定（W01 有断言）。UPLOAD_INVALID 直接复用 R10 已有码。
+ */
+export const ASSET_ERROR_CATALOG = Object.freeze({
+  ASSET_SOURCE_TYPE_INVALID: Object.freeze({ status: 422, action: '来源类型只能是商品事实/视觉参考/生产参考', retryable: true }),
+  ASSET_ROLE_INVALID: Object.freeze({ status: 422, action: '素材职责只能是主体/包装/细节/其他', retryable: true }),
+  ASSET_SPU_REQUIRED: Object.freeze({ status: 422, action: '素材必须绑定商品（SPU）标识', retryable: true }),
+  ASSET_AUTHORIZATION_REQUIRED: Object.freeze({ status: 422, action: '上传素材必须填写授权声明', retryable: true }),
+  ASSET_NOT_FOUND: Object.freeze({ status: 404, action: '确认素材 ID 或返回素材列表重新选择', retryable: false }),
+  ASSET_VERSION_NOT_FOUND: Object.freeze({ status: 404, action: '确认素材版本 ID 或返回版本列表查看', retryable: false }),
+  ASSET_FILE_INVALID: Object.freeze({ status: 422, action: '更换符合真实格式、文件头与尺寸要求的图片后重新上传', retryable: true }),
+  ASSET_UPLOAD_STATE_INVALID: Object.freeze({ status: 409, action: '当前上传状态不允许该操作，请按上传流程重新发起', retryable: false }),
+  ASSET_VERSION_NOT_REFERENCEABLE: Object.freeze({ status: 409, action: '只有上传成功的素材版本可被任务或报价引用', retryable: false }),
+  ASSET_ARCHIVED: Object.freeze({ status: 409, action: '该素材已归档，不能作为新任务依据；历史版本仍可查看', retryable: false }),
+  ASSET_ALREADY_ARCHIVED: Object.freeze({ status: 409, action: '该素材已归档，无需重复操作', retryable: false }),
+  ASSET_CROSS_PRODUCT_PURPOSE_REQUIRED: Object.freeze({ status: 422, action: '跨商品引用必须说明用途', retryable: true }),
+  ASSET_CROSS_PRODUCT_CONFLICT: Object.freeze({ status: 409, action: '跨商品引用需先重新检查事实冲突并显式确认', retryable: true }),
+  ASSET_FACT_EVIDENCE_REQUIRED: Object.freeze({ status: 422, action: '事实依据只能来自商家上传的商品事实素材', retryable: false }),
+  ASSET_PURPOSE_INVALID: Object.freeze({ status: 422, action: '填写明确的引用用途', retryable: true }),
+  AI_CONTENT_AS_FACT_FORBIDDEN: Object.freeze({ status: 403, action: 'AI 内容不得写入事实素材或正式商品素材，请仅作为内容引用', retryable: false }),
+  AI_FACT_AUTO_FILL_FORBIDDEN: Object.freeze({ status: 403, action: '禁止用 AI 结果自动填写商品事实，需人工确认真实依据', retryable: false }),
+  AI_REFERENCE_NOT_FACT: Object.freeze({ status: 422, action: 'AI 内容引用仍为 AI 内容，不能升级为商品事实依据', retryable: false }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -144,6 +170,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(IDENTITY_ERROR_CATALOG, code)) return IDENTITY_ERROR_CATALOG[code];
   if (Object.hasOwn(CATALOG_ERROR_CATALOG, code)) return CATALOG_ERROR_CATALOG[code];
   if (Object.hasOwn(LEDGER_ERROR_CATALOG, code)) return LEDGER_ERROR_CATALOG[code];
+  if (Object.hasOwn(ASSET_ERROR_CATALOG, code)) return ASSET_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

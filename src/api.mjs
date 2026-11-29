@@ -40,6 +40,17 @@ import {
   DEFAULT_LEASE_TTL_MS, DEFAULT_RECONCILE_RELEASE_MS,
 } from './v2/task-v2.mjs';
 import {
+  SOURCE_TYPES, SOURCE_TYPE_LABELS,
+  ASSET_ROLES as V2_ASSET_ROLES, ASSET_ROLE_LABELS as V2_ASSET_ROLE_LABELS,
+  FACT_SOURCE_TYPE, MERCHANT_ORIGIN, AI_ORIGIN, UPLOAD_STATES, REFERENCEABLE_STATE,
+  ASSET_TABLES, V2_ASSET_LIMITS,
+  validateAssetInput, createSourceAsset, beginAssetUpload, completeAssetUpload,
+  failAssetUpload, replaceAssetVersion, assertReferenceable, assertFactEvidence,
+  recordDependency, recordAiReference, archiveAsset,
+  getAsset, getVersion, listAssets as listV2Assets, listVersions, listDependencies, listAiReferences,
+  assetContentRef, presentAsset,
+} from './v2/source-assets.mjs';
+import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
   normalizeEmail, parseCookies, pruneAuthState, recordAuthFailure, revokeSession, sessionCookie,
@@ -589,6 +600,11 @@ export function createApi({
     // 与 W01/W02/W03 一样走统一主链；写裁决在端点内 requireV2Operation，不复制前置旁路。
     if (resource === 'v2' && ['ledger', 'quotes', 'tasks', 'outbox'].includes(rest[1])) {
       return v2BillingRoute(ctx, req, rest, method, send);
+    }
+    // V2-W05：素材来源约束（来源类型×职责、上传状态机、版本 append-only、AI 来源不提升）。
+    // 与 W01–W04 一样走统一主链；写裁决在端点内 requireV2Operation，不复制前置旁路。
+    if (resource === 'v2' && rest[1] === 'assets') {
+      return v2AssetRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -8600,6 +8616,331 @@ export function createApi({
       throw new ApiError(404, 'NOT_FOUND', '项目不存在');
     }
     return project;
+  }
+
+  // ---------- V2-W05：素材来源约束（R05 / C05 / C06；P0-03；T08） ----------
+
+  /** 二进制上传的元数据走 query / 自定义头；body 只放真实文件字节。 */
+  function v2AssetMeta(req) {
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const header = name => {
+      const value = req.headers[name];
+      return typeof value === 'string' ? value.trim() : '';
+    };
+    const pick = (queryKey, headerName) => query.get(queryKey) || header(headerName);
+    return {
+      spuId: pick('spu_id', 'x-v2-spu-id'),
+      sourceType: pick('source_type', 'x-v2-source-type'),
+      role: pick('role', 'x-v2-role'),
+      authorization: pick('authorization', 'x-v2-authorization'),
+      filename: pick('filename', 'x-v2-filename'),
+      origin: pick('origin', 'x-v2-origin') || undefined,
+      autoFillFacts: pick('auto_fill_facts', 'x-v2-auto-fill-facts') === 'true',
+    };
+  }
+
+  /**
+   * 先做元数据裁决（T08 的 AI 提权先于任何文件 IO），再读真实字节：
+   * inspectImage 做文件头 + 尺寸的真实解码校验，sha256 内容寻址落盘。
+   * 大小上限复用宿主 maxUploadBytes 做保护性截断，但明确是 V04 待冻结配置、非 V2 定案。
+   */
+  async function v2ReadUploadedImage(req, { validate = true } = {}) {
+    const meta = v2AssetMeta(req);
+    // 分段上传的 complete 只需文件校验，不重复裁决素材元数据；create/replace 必须完整裁决。
+    if (validate) {
+      v2Guard(validateAssetInput({
+        spuId: meta.spuId, sourceType: meta.sourceType, role: meta.role,
+        authorization: meta.authorization, origin: meta.origin,
+        autoFillFacts: meta.autoFillFacts,
+      }));
+    }
+    const buffer = await readBody(req, maxUploadBytes);
+    const info = inspectImage(buffer);
+    const declared = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (declared && declared !== 'application/octet-stream' && declared !== info.mime) {
+      throw v2Fail('ASSET_FILE_INVALID', `声明类型 ${declared} 与真实文件类型 ${info.mime} 不一致`);
+    }
+    const extInName = meta.filename.includes('.')
+      ? meta.filename.slice(meta.filename.lastIndexOf('.') + 1).toLowerCase() : '';
+    const normalizedExt = extInName === 'jpeg' ? 'jpg' : extInName;
+    if (normalizedExt && normalizedExt !== info.ext) {
+      throw v2Fail('ASSET_FILE_INVALID', `文件名扩展名 .${extInName} 与真实类型 ${info.mime} 不一致`);
+    }
+    const hash = sha256(buffer);
+    await store.putBlob(buffer, hash, info.ext);
+    return {
+      meta,
+      file: {
+        sha256: hash, ext: info.ext, mime: info.mime,
+        size_bytes: buffer.length, width: info.width, height: info.height,
+      },
+    };
+  }
+
+  async function v2AssetRoute(ctx, req, rest, method, send) {
+    // rest = ['v2', 'assets', ...]；slice(2) 后 parts[0] 为素材 id / 保留动作 / 'versions'。
+    const parts = rest.slice(2);
+    const at = clock();
+    const JSON_ACTIONS = new Set(['references', 'validate-reference', 'fact-evidence', 'ai-references']);
+
+    if (parts.length === 0) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      requireSession(ctx);
+      if (method === 'POST') {
+        await requireV2Operation(ctx, 'draft_and_produce');
+        return v2CreateAssetRoute(ctx, req, send, at);
+      }
+      const query = new URL(req.url, 'http://localhost').searchParams;
+      const result = await store.read(data => listV2Assets(data, ctx.tenantId, {
+        spuId: query.get('spu_id') || null,
+        sourceType: query.get('source_type') || null,
+        role: query.get('role') || null,
+        includeArchived: query.get('include_archived') === 'true',
+      }));
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', limits: V2_ASSET_LIMITS, ...result });
+    }
+
+    // 契约自描述端点：把「来源类型×职责正交 / 只有 succeeded 可引用 / AI 不提权」显式暴露。
+    if (parts.length === 1 && parts[0] === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, {
+        module: 'V2-W05', testing: true,
+        source_types: SOURCE_TYPES, source_type_labels: SOURCE_TYPE_LABELS,
+        asset_roles: V2_ASSET_ROLES, asset_role_labels: V2_ASSET_ROLE_LABELS,
+        upload_states: UPLOAD_STATES, referenceable_state: REFERENCEABLE_STATE,
+        fact_source_type: FACT_SOURCE_TYPE, merchant_origin: MERCHANT_ORIGIN, ai_origin: AI_ORIGIN,
+        tables: ASSET_TABLES, limits: V2_ASSET_LIMITS,
+        note: '来源类型与职责是正交维度；只有 succeeded 版本可引用；AI 内容不得写入正式商品素材或升级为事实依据；格式/大小/数量上限属 V04 待冻结配置',
+      });
+    }
+
+    // 私有内容：/api/v2/assets/versions/:vid/content
+    if (parts.length === 3 && parts[0] === 'versions' && parts[2] === 'content') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return v2AssetContentRoute(ctx, parts[1], send);
+    }
+    // 单版本详情：/api/v2/assets/versions/:vid
+    if (parts.length === 2 && parts[0] === 'versions') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const version = await store.read(data => getVersion(data, ctx.tenantId, parts[1]));
+      if (!version) throw v2Fail('ASSET_VERSION_NOT_FOUND');
+      return send(200, { module: 'V2-W05', version });
+    }
+
+    if (parts.length === 1 && JSON_ACTIONS.has(parts[0])) {
+      if ((method === 'GET' || method === 'HEAD') && parts[0] === 'ai-references') {
+        requireSession(ctx);
+        const result = await store.read(data => listAiReferences(data, ctx.tenantId));
+        v2Guard(result);
+        return send(200, { module: 'V2-W05', ...result });
+      }
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2AssetJsonActionRoute(ctx, req, parts[0], send, at);
+    }
+
+    const assetId = parts[0];
+    if (parts.length === 1) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => {
+        const asset = getAsset(data, ctx.tenantId, assetId);
+        return asset ? { ok: true, asset: presentAsset(data, asset) } : { ok: false, code: 'ASSET_NOT_FOUND' };
+      });
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', asset: result.asset });
+    }
+    if (parts.length === 2 && parts[1] === 'versions') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => listVersions(data, ctx.tenantId, assetId));
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', ...result });
+    }
+    if (parts.length === 2 && parts[1] === 'references') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => listDependencies(data, ctx.tenantId, { assetId }));
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', ...result });
+    }
+    if (parts.length === 2 && parts[1] === 'replace') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2ReplaceAssetRoute(ctx, req, assetId, send, at);
+    }
+    // R05 分段上传：begin 只签发 validating 版本（不可引用），complete 才标 succeeded，fail 标失败。
+    if (parts.length === 2 && parts[1] === 'begin') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2BeginUploadRoute(ctx, req, assetId, send, at);
+    }
+    if (parts.length === 4 && parts[1] === 'versions' && parts[3] === 'complete') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2CompleteUploadRoute(ctx, req, assetId, parts[2], send, at);
+    }
+    if (parts.length === 2 && parts[1] === 'archive') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'archive_assets');
+      return v2ArchiveAssetRoute(ctx, req, assetId, send, at);
+    }
+    if (parts.length === 2 && parts[1] === 'fail') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2FailAssetRoute(ctx, req, assetId, send, at);
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  async function v2CreateAssetRoute(ctx, req, send, at) {
+    const { meta, file } = await v2ReadUploadedImage(req);
+    const actor = principalOf(ctx);
+    const result = await store.mutate(data => {
+      const created = v2Guard(createSourceAsset(data, {
+        tenantId: ctx.tenantId, spuId: meta.spuId, sourceType: meta.sourceType,
+        role: meta.role, authorization: meta.authorization,
+        origin: meta.origin, autoFillFacts: meta.autoFillFacts, actorId: actor, at,
+      }));
+      const begun = v2Guard(beginAssetUpload(data, {
+        tenantId: ctx.tenantId, assetId: created.asset_id,
+        filename: meta.filename, actorId: actor, at,
+      }));
+      const done = v2Guard(completeAssetUpload(data, {
+        tenantId: ctx.tenantId, assetId: created.asset_id,
+        versionId: begun.version_id, file, actorId: actor, at,
+      }));
+      return { ok: true, asset: presentAsset(data, done.asset), version: done.version };
+    });
+    send(201, { module: 'V2-W05', testing: true, limits: V2_ASSET_LIMITS, ...result });
+  }
+
+  async function v2ReplaceAssetRoute(ctx, req, assetId, send, at) {
+    const { meta, file } = await v2ReadUploadedImage(req);
+    const result = await store.mutate(data => {
+      const replaced = v2Guard(replaceAssetVersion(data, {
+        tenantId: ctx.tenantId, assetId, file,
+        filename: meta.filename,
+        authorization: meta.authorization || null,
+        actorId: principalOf(ctx), at,
+      }));
+      return {
+        ok: true, asset: presentAsset(data, replaced.asset),
+        version: replaced.version, previous_version: replaced.previous_version,
+        note: '旧版本记录与文件未改写，历史引用仍指向原 version_id',
+      };
+    });
+    send(201, { module: 'V2-W05', testing: true, ...result });
+  }
+
+  async function v2ArchiveAssetRoute(ctx, req, assetId, send, at) {
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      const archived = v2Guard(archiveAsset(data, {
+        tenantId: ctx.tenantId, assetId, reason: body?.reason,
+        actorId: principalOf(ctx), at,
+      }));
+      return {
+        ok: true, asset: presentAsset(data, archived.asset),
+        dependent_count: archived.dependent_count,
+        physical_delete: archived.physical_delete, note: archived.note,
+      };
+    });
+    send(200, { module: 'V2-W05', ...result });
+  }
+
+  async function v2FailAssetRoute(ctx, req, assetId, send, at) {
+    const body = await readJson(req);
+    const result = await store.mutate(data => v2Guard(failAssetUpload(data, {
+      tenantId: ctx.tenantId, assetId, versionId: body?.version_id,
+      reason: body?.reason, actorId: principalOf(ctx), at,
+    })));
+    send(200, { module: 'V2-W05', version: result.version });
+  }
+
+  /** 分段上传第一步：签发 validating 版本，此时不可被任务或报价引用。 */
+  async function v2BeginUploadRoute(ctx, req, assetId, send, at) {
+    const body = await readJson(req);
+    const result = await store.mutate(data => v2Guard(beginAssetUpload(data, {
+      tenantId: ctx.tenantId, assetId, filename: body?.filename,
+      actorId: principalOf(ctx), at,
+    })));
+    send(201, {
+      module: 'V2-W05', version: result.version,
+      note: '版本处于 validating，尚不可被任务引用；需服务端完成文件校验后才标 succeeded',
+    });
+  }
+
+  /** 分段上传完成：只做真实文件校验，把已签发的版本标 succeeded 并推进当前指针。 */
+  async function v2CompleteUploadRoute(ctx, req, assetId, versionId, send, at) {
+    const { file } = await v2ReadUploadedImage(req, { validate: false });
+    const result = await store.mutate(data => {
+      const done = v2Guard(completeAssetUpload(data, {
+        tenantId: ctx.tenantId, assetId, versionId, file,
+        actorId: principalOf(ctx), at,
+      }));
+      return { ok: true, version: done.version, asset: presentAsset(data, done.asset) };
+    });
+    send(200, { module: 'V2-W05', ...result });
+  }
+
+  async function v2AssetJsonActionRoute(ctx, req, action, send, at) {
+    const body = await readJson(req);
+    const tenantId = ctx.tenantId;
+    const actor = principalOf(ctx);
+    if (action === 'references') {
+      const result = await store.mutate(data => v2Guard(recordDependency(data, {
+        tenantId, versionId: body?.version_id,
+        consumerType: body?.consumer_type, consumerId: body?.consumer_id,
+        purpose: body?.purpose, sourceSpuId: body?.source_spu_id,
+        targetSpuId: body?.target_spu_id,
+        conflictChecked: Boolean(body?.conflict_checked),
+        conflictNote: body?.conflict_note, actorId: actor, at,
+      })));
+      return send(201, { module: 'V2-W05', dependency: result.dependency });
+    }
+    if (action === 'validate-reference') {
+      const result = await store.read(data => assertReferenceable(data, tenantId,
+        body?.version_ids ?? [], {
+          purpose: body?.purpose, targetSpuId: body?.target_spu_id,
+          conflictChecked: Boolean(body?.conflict_checked), at,
+        }));
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', ...result });
+    }
+    if (action === 'fact-evidence') {
+      const result = await store.read(data => assertFactEvidence(data, tenantId, body?.version_ids ?? []));
+      v2Guard(result);
+      return send(200, { module: 'V2-W05', ...result });
+    }
+    if (action === 'ai-references') {
+      const result = await store.mutate(data => v2Guard(recordAiReference(data, {
+        tenantId, contentVersionId: body?.content_version_id,
+        sourceSpuId: body?.source_spu_id, purpose: body?.purpose,
+        consumerTaskId: body?.consumer_task_id, actorId: actor, at,
+      })));
+      return send(201, { module: 'V2-W05', reference: result.reference });
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  async function v2AssetContentRoute(ctx, versionId, send) {
+    const ref = await store.read(data => assetContentRef(data, ctx.tenantId, versionId));
+    if (!ref) throw new ApiError(404, 'NOT_FOUND', '素材版本内容不存在或不可访问');
+    const blob = await store.readBlob(ref.sha256, ref.ext);
+    if (!blob) throw new ApiError(410, 'CONTENT_MISSING', '素材文件已不可用，请重新上传');
+    // 私有交付：不带公开 Content-Disposition、不设可缓存头，越权在 assetContentRef 已按 404 处理。
+    send(200, blob, ref.mime, { 'Cache-Control': 'no-store', 'X-V2-Private-Asset': 'true' });
   }
 }
 

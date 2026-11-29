@@ -405,4 +405,64 @@ export const api = {
     { method: 'POST', json: body }),
   v2PublishOutboxEvent: (eventId, body = {}) => call(
     `/api/v2/outbox/${encodeURIComponent(eventId)}/publish`, { method: 'POST', json: body }),
+  // V2-W05：素材来源约束（来源类型×职责正交、上传状态机、版本 append-only、AI 来源不提升）。
+  v2AssetContract: () => call('/api/v2/assets/contract'),
+  v2ListAssets: (filters = {}) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
+    const suffix = query.toString();
+    return call(`/api/v2/assets${suffix ? `?${suffix}` : ''}`);
+  },
+  /** 二进制上传：body 是真实文件字节，元数据走 query；只有 succeeded 版本可被引用。 */
+  v2CreateAsset: (bytes, meta, mime = 'application/octet-stream') => call(
+    `/api/v2/assets?${new URLSearchParams(meta)}`, {
+      method: 'POST', headers: { 'Content-Type': mime }, body: bytes,
+    }),
+  v2GetAsset: assetId => call(`/api/v2/assets/${encodeURIComponent(assetId)}`),
+  v2ListAssetVersions: assetId => call(`/api/v2/assets/${encodeURIComponent(assetId)}/versions`),
+  v2GetAssetVersion: versionId => call(`/api/v2/assets/versions/${encodeURIComponent(versionId)}`),
+  /** 私有素材内容：同源凭证、无公开 URL，返回 Blob（不走 JSON 解析）。 */
+  async v2AssetContent(versionId) {
+    if (window.__qtbAuthReady) await window.__qtbAuthReady;
+    const response = await fetch(`/api/v2/assets/versions/${encodeURIComponent(versionId)}/content`, {
+      credentials: 'same-origin',
+      headers: {
+        ...(sessionBound ? {} : { 'x-actor-id': ACTOR_ID }),
+        ...(currentTenant ? { 'x-tenant-id': currentTenant } : {}),
+      },
+    });
+    if (!response.ok) {
+      let payload = null;
+      try { payload = await response.json(); } catch { payload = null; }
+      throw new ApiFailure(response.status, payload?.error ?? 'REQUEST_FAILED',
+        payload?.message ?? `请求失败（HTTP ${response.status}）`, payload?.details);
+    }
+    return response.blob();
+  },
+  /** 替换只新增版本、旧文件不改；metadata 仍需带授权声明。 */
+  v2ReplaceAsset: (assetId, bytes, meta, mime = 'application/octet-stream') => call(
+    `/api/v2/assets/${encodeURIComponent(assetId)}/replace?${new URLSearchParams(meta)}`, {
+      method: 'POST', headers: { 'Content-Type': mime }, body: bytes,
+    }),
+  v2ArchiveAsset: (assetId, reason) => call(`/api/v2/assets/${encodeURIComponent(assetId)}/archive`, {
+    method: 'POST', json: { reason },
+  }),
+  v2FailAssetUpload: (assetId, versionId, reason) => call(
+    `/api/v2/assets/${encodeURIComponent(assetId)}/fail`,
+    { method: 'POST', json: { version_id: versionId, reason } }),
+  /** 分段上传：begin 签发 validating（不可引用），complete 完成文件校验后标 succeeded。 */
+  v2BeginAssetUpload: (assetId, filename) => call(
+    `/api/v2/assets/${encodeURIComponent(assetId)}/begin`,
+    { method: 'POST', json: { filename } }),
+  v2CompleteAssetUpload: (assetId, versionId, bytes, mime = 'application/octet-stream') => call(
+    `/api/v2/assets/${encodeURIComponent(assetId)}/versions/${encodeURIComponent(versionId)}/complete`, {
+      method: 'POST', headers: { 'Content-Type': mime }, body: bytes,
+    }),
+  v2ListAssetReferences: assetId => call(`/api/v2/assets/${encodeURIComponent(assetId)}/references`),
+  v2RecordAssetReference: body => call('/api/v2/assets/references', { method: 'POST', json: body }),
+  v2ValidateAssetReference: body => call('/api/v2/assets/validate-reference', { method: 'POST', json: body }),
+  v2ValidateFactEvidence: body => call('/api/v2/assets/fact-evidence', { method: 'POST', json: body }),
+  /** AI 结果只登记为内容引用：服务端固定 ai_generated、fact_trust=not_fact，不转存正式素材。 */
+  v2RecordAiReference: body => call('/api/v2/assets/ai-references', { method: 'POST', json: body }),
+  v2ListAiReferences: () => call('/api/v2/assets/ai-references'),
 };

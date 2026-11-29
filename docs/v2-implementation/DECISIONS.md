@@ -1,6 +1,6 @@
 # V2.0 决策登记（DECISIONS）
 
-更新：2026-11-29 14:22（含 W04 决策 D19–D24、X13–X17）。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
+更新：2026-11-29 15:12（含 W05 决策 D25–D30、X18–X21）。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
 优先级（用户 2026-11-29 指令 + 01 文档第 2 节）：当前用户明确指令 > 已确认决策 C > 已评审业务规则 > 暂定设计 A；待验证 V 必须有证据，不得改写为已确认。
 
 ## 本轮授权与流程决策
@@ -60,6 +60,23 @@
 | X15 | `pricing.mjs` 报价绑定 CommerceSpec 冻结快照（spec_ref）vs R11 绑定输入摘要 input_hash | 复用 `quoteFromSpec` 会把「spec 版本」误当「输入摘要」，且是单单位 | 新建 `quote-v2.mjs`，`input_hash` 由服务端规范化重算；不与 legacy quotes 混用 |
 | X16 | 03 文档按事务数据库/多工作进程设计 vs 当前单进程 JSON `store.mutate` 串行 | 并发/多进程事务边界未达生产要求 | 用 `store.mutate` 作为本环境「同一事务」边界，T10 并发不超花由串行化保证；多进程 / 真实事务库风险登记 BLOCKERS，不宣称生产可用 |
 | X17 | W04 要求「工作者崩溃恢复」但本环境无真实异步 worker/队列消费进程 | 不能把「写了 pending 任务」冒充异步执行已实现 | 用持久化 lease + fencing token + 显式 claim/complete/reconcile 动作**验证状态与账本不变量**（崩溃、迟到写、接管、待核实）；真实 worker 与事件重跑仍属 P0-07（W03-R2），如实标注部分完成 |
+
+## W05 决策登记（2026-11-29，素材来源约束 R05/T08）
+| ID | 决策 | 依据 | 状态 |
+|---|---|---|---|
+| D25 | 采用**独立 V2 模块 + 独立新表**：新建 `src/v2/source-assets.mjs` 与 `v2_source_assets`/`v2_asset_versions`/`v2_asset_dependencies`/`v2_ai_references` 4 表，**不改写** legacy `data.assets`/`image_dependencies`/`src/images.mjs`/`src/jobs.mjs`。理由：legacy assets 是单表无来源类型/职责/授权/版本字段，且 `api.mjs` 唯一写入点与 OCR 候选链是历史任务依据（e02/e03/m08 等已验证）；直接加字段会改写历史引用语义、破坏回归。影响：V2 素材链与 legacy 素材**两套并存**，统一属 P0-09，R05 只记部分完成 | 04 文档 P0-03 + D16/X10 + 盘点坑 1/3 | 已定，限制如实登记 |
+| D26 | **来源类型与职责是正交维度**：`product_fact`/`visual_reference`/`production_reference` × `subject`/`packaging`/`detail`/`other` 独立校验，不互相推导；只有 `product_fact` 可作商品事实依据。上传六态 `selected/validating/transferring/processing/succeeded/failed`，**只有 `succeeded` 可被任务或报价引用**，失败版本不推进 `current_version`。T08 裁决（`validateAssetInput`）必须在任何文件 IO 之前 | PRD R05 + T08 + 04 文档 P0-03 | 已定，`test/v2-p0-05.js` 14/14 |
+| D27 | **版本 append-only + 引用固定到 `version_id`**：替换只新增版本并推进 `current_version`，旧版本记录与 blob 文件永不改写；引用依赖记录 `version_id` 而非资产指针，保证历史任务依据不被后续替换改变；版本号按「该资产已有最大版本 + 1」分配（`nextAssetVersion`），避免多次 begin/失败版本撞号。有依赖素材删除先软删除归档、`physical_delete=false`，不物理删文件与历史 | R05 + 03 文档 4.2 + D10（不补造/不改写历史事实） | 已定；修了初版 `current_version+1` 撞号缺陷 |
+| D28 | **AI 结果只能登记为 `ai_content` 引用**：`recordAiReference` 固定 `ai_origin=ai_generated`/`fact_trust=not_fact`/`promoted_to_asset=false`，只写 `v2_ai_references`；`AI_CONTENT_AS_FACT_FORBIDDEN`/`AI_FACT_AUTO_FILL_FORBIDDEN`/`AI_REFERENCE_NOT_FACT` 三类拒绝；引用保留 AI 来源与原商品关系。私有源图不生成公开 URL，只返回内部 `object_key`/`sha256` 并在同源凭证下读取，跨租户按 404 不泄漏存在性。跨商品引用必须说明用途且显式 `conflict_checked`，**服务端不假装已做过 AI/人工冲突检查** | T08/C05/C06 + PRD R05 + 用户第五节 | 已定 |
+| D29 | `error-contract.mjs` 新增 `ASSET_ERROR_CATALOG` 18 码并接入 `lookupErrorCode`，**R10 十三码键集合不变**（沿用 D14/D23 分表扩展模式）；`store.mjs` 4 表 `normalize()` 缺表补齐、**不 bump schema_version**；新增 `/api/v2/assets/*` 端点走 `resolveContext→assertSameOrigin→assertCsrf→requireAction`（`case 'v2'` 仍 `project:read`）+ 端点内 `requireV2Operation`（create/replace/fail/references/validate/fact-evidence/ai-references 用 `draft_and_produce`，archive 用 `archive_assets`），全部 `requireSession`；create/begin/complete 在**同一 `store.mutate`** 原子提交 | W02/W03/W04 契约 + D14/D23 | 已定 |
+| D30 | W05 只做**本地确定性规则 + 真实文件头/尺寸/哈希校验**（构造 PNG），**未接入真实 OCR/视觉模型、无病毒扫描、无真实对象存储/CDN、无真实分片传输/断点续传**；上传大小/数量上限复用宿主值做保护性截断并标 `testing:true` + `limits.note`「V04 待冻结」，不把 legacy 6 张/20MB 当 V2 定案。全量 `npm test` 未跑、无界面改动不做浏览器走查、真实模型/支付/生产迁移未验证，一律如实标注 | 用户第五节 + D09/V04 + D24 | 已定 |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X18 | legacy `data.assets` 单表（无来源类型/职责/授权/版本字段）vs R05 要求来源类型×职责×授权×版本链 | 直接给旧表加字段会改写历史任务引用语义 | 新建 V2 4 表与模块，legacy 保持只读不改；两套并存如实登记，统一属 P0-09 |
+| X19 | `src/api.mjs` 的 `createApi` 内已有 legacy `async function listAssets(ctx, projectId, send)`，与 `source-assets.mjs` 导出的 `listAssets(data, tenantId, filters)` 同名 | 未加别名时 V2 列表分支误调 legacy 函数，把 draft 当 ctx 并触发 `findProject` → 404「项目不存在」 | 导入改别名 `listAssets as listV2Assets`；用脚本精确比对全部 W05 导入名与 `createApi` 内部函数名，**仅此 1 处冲突**；真实实现缺陷修复，非测试放宽 |
+| X20 | `source-assets.mjs` 导出 `ASSET_ROLES` 与 `src/domain.mjs` 已导入的 `ASSET_ROLES` 同名 | `node --check` 报 `Identifier 'ASSET_ROLES' has already been declared` | W05 常量加别名 `ASSET_ROLES as V2_ASSET_ROLES`，contract 响应同步改用别名 |
+| X21 | 分段上传 complete 路由 `/api/v2/assets/:assetId/versions/:versionId/complete` 中 `parts` 为 `[assetId,'versions',versionId,'complete']` | 初版条件写 `parts[2] === 'versions'` 恒不成立，端点落到末尾 404，正式测试 subtest 12 失败（13/14） | 修为 `parts[1] === 'versions'`、`versionId` 取 `parts[2]`；复跑 14/14。真实实现缺陷修复，未删测试、未降断言 |
 
 ## 待冻结（不自行改写为已确认）
 A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/限额与店铺席位上限（W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。

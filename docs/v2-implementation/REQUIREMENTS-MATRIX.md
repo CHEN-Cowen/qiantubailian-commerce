@@ -1,6 +1,6 @@
 # V2.0 需求实现映射（REQUIREMENTS-MATRIX）
 
-更新：2026-11-29 14:22（含 W04 后的状态更新节）。R 编号 → 实现位置 → 验收用例 → 结果。
+更新：2026-11-29 15:12（含 W05 后的状态更新节）。R 编号 → 实现位置 → 验收用例 → 结果。
 **判定纪律**：表名/接口/页面存在 ≠ 功能完成；须追踪真实调用链与持久化。状态：已实现且有验证证据 / 已有基础需扩展 / 尚未实现 / 外部条件阻塞 / 部分完成。
 
 规格链接：`../../../outputs/千图百炼V2.0-产品与开发规格/02-PRD-千图百炼V2.0.md`、`04-P0-P1-P2实施计划与验收矩阵.md`。
@@ -12,7 +12,7 @@
 | R02 | 空间与三角色 | **部分完成（P0-01 子集已验收）** | `src/v2/role-contract.mjs`（三角色矩阵）、`src/v2/identity.mjs`（邀请/成员变更/撤权）、`src/api.mjs` requireAction 叠加层 + `requireV2Operation` + `/api/v2/{workspace,invitations,members}` 七个端点 + `resolveContext` stillMember 复核；`test/v2-p0-02.js` 12 项 + 467 项回归。凭证哈希落盘、过期/幂等/一邀请一账户/接受时复验权限、撤权即时撤销会话均有证据。**仍缺**：游客会话（R01）、店主转让完整流程、demo 四角色仍为测试替身、席位上限待冻结 | T03/T04/T16 | 部分完成；T04/T16 HTTP 级通过，T03 邀请面通过；全站三角色收口未完 |
 | R03 | SPU/SKU 继承覆盖 | **部分完成（W03 已验收，两套模型并存）** | `src/v2/spu-sku.mjs`（三态/恢复继承/来源层级/固化快照）、`src/api.mjs` `/api/v2/catalog/*`、`src/store.mjs` 6 张新表；`test/v2-p0-03.js` T05 HTTP 全链 + 477 项回归。legacy 两条版本链保留且发布不触碰。**仍缺**：V2 与 legacy 商品模型统一（P0-09）、UI 展示（P0-10） | T05 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
 | R04 | 变更单/发布/恢复 | **部分完成（W03 已验收新四态链）** | `src/v2/change-order-v2.mjs`（四态/检查裁决/冲突差异/恢复计划）、`src/api.mjs` `/api/v2/catalog/change-orders/*`、`change_orders_v2`/`published_versions`/`catalog_events`；`test/v2-p0-03.js` T06 并发发布、幂等、恢复生成新版本、归档软删除。legacy E03 变更单保持 8 态未改写。**仍缺**：影响分析事件真实异步消费与重跑、解除归档端点、AI 检查真实接入 | T06 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
-| R05 | 素材与 AI 内容边界 | 已有基础需扩展 | `src/images.mjs:90-103` 文件头校验、`src/api.mjs:1565-1654` 唯一 assets 写入点（AI 结果物理上不能写 assets）、`:1751-1797` OCR 候选不落库；`src/jobs.mjs:1020,1287`。缺来源类型/授权/处理版本/content_version/AI 引用记录 | T08 | 部分完成（边界成立，字段缺失） |
+| R05 | 素材与 AI 内容边界 | **部分完成（W05 已验收 V2 素材链；与 legacy 两套并存）** | `src/v2/source-assets.mjs`（来源类型×职责正交、六态上传、append-only 版本、引用依赖、AI 引用登记、归档）、`src/api.mjs` `/api/v2/assets/*`、`src/store.mjs` 4 张 `v2_*` 表、`src/v2/error-contract.mjs` ASSET 18 码；`test/v2-p0-05.js` 14/14 + 503 项回归。legacy `images.mjs`/`data.assets` 保持只读不改。**仍缺**：V2 与 legacy 素材模型统一（P0-09）、真实 OCR/视觉模型与病毒扫描、对象存储/CDN、上传上限冻结（V04）、AI 结果正式发布为商品内容的生产链 | T08 | **已实现且有验证证据（HTTP 级 + 领域级，模拟）**；整体仍属部分完成 |
 | R06 | 内容影响分析 | 已实现且有验证证据（P0 确定性子集） | `src/depgraph.mjs:15-16,33-87`、`src/change.mjs:91-166,183-276`、`src/api.mjs:3460-3598,3861-3986`；`test/e02.js`、`test/e03.js`、`test/acceptance.js`。无记录→needs_review 而非「无需更新」；人工覆盖需理由 | T09、T23 | 部分完成（P0 子集通过） |
 | R07 | 生产与版本绑定 | 已有基础需扩展 | `src/spec.mjs:10-14,499+`、`src/product-context.mjs:252-291`、`src/jobs.mjs:243-441`、`src/pricing.mjs:104-140`；spec_ref/context_binding/source_version/generation_records 真实（`test/r04.js`、`test/e02.js`、`test/m08.js`）。缺 workspace_id、SPU/SKU 双标识、AI 输入版本 | T07 | 部分完成 |
 | R08 | Agent 三轮与审核 | 已实现且有验证证据（视觉维度外部阻塞） | `src/m08.mjs:15,18` REVISION_MAX_ROUNDS=3、`src/jobs.mjs:110-123,581-590,1770-1970`、`src/m07.mjs:7-10,862+`；`test/ai05.js`、`test/m07.js`、`test/m08.js`。硬失败不被美学分覆盖、unknown 不重提；视觉质量模型未配置全 unknown | T19/T20 | 部分完成 |
@@ -24,7 +24,7 @@
 ## 横切能力状态
 - 已验证可复用：额度预留/捕获/释放 + FEFO + 唯一操作键幂等；任务 unknown 不重提/取消迟到不复活/重启恢复；乐观锁版本链 + 内容哈希冻结；确定性依赖图与影响分析；会话/CSRF/租户隔离/角色矩阵服务端裁决。
 - W01/W02/W03 已新增：异常码注册表（R10 13 码 + W02 身份码 + W03 catalog 扩展码）、三角色矩阵与身份邀请领域模块、`invitations` 表、`tenant.workspace_type`、`member.v2_role`、`requireAction` 三角色叠加层、V2 邀请/成员/空间端点；`spu-sku.mjs` + `change-order-v2.mjs` + 6 张商品档案表 + `/api/v2/catalog/*` 端点（三态继承、固化有效值快照、四态变更单、乐观锁发布带差异、恢复新版本、软删除）。
-- 尚未实现（全仓 0 命中）：`workspace_id` 统一字段（workspace_type 只是类型标注）、统一 `tasks` 表、outbox、租约与 fencing token、`reconcile_required` 持久化标记、游客会话/迁移、订阅与权益分账、content_version 表、店主转让端点、**V2 与 legacy 商品模型统一映射（P0-09）、影响分析事件真实异步 worker 与重跑端点、解除归档端点、AI 检查真实接入**。
+- 尚未实现：`workspace_id` 统一字段（workspace_type 只是类型标注）、游客会话/迁移（R01/P0-06）、订阅与权益分账（P0-08）、店主转让端点、**V2 与 legacy 商品/素材/账本/状态机统一映射（P0-09）、影响分析事件真实异步 worker 与重跑端点、解除归档端点、AI 检查真实接入、真实 OCR/视觉模型与文件安全扫描**。W03 已建商品档案 6 表、W04 已建账本/任务/outbox 9 表（含租约与 fencing token、`reconcile_required` 持久化）、W05 已建素材 4 表（含来源/职责/版本/引用/AI 引用登记，但无 content_version 正式发布链）；上文「全仓 0 命中」的历史表述已不适用。
 - 外部条件阻塞：真实 Seedream 密钥与验收、微信商户资质与 APIv3 证书、OCR/视觉评审模型、邮件服务（password-reset 为 501 失效入口）、平台官方规则（内置基线 `verified:false`）。详见 BLOCKERS.md。
 
 ## T01–T24 状态
@@ -37,7 +37,7 @@
 | T05 SKU 继承 | P0 | **已实现且有验证证据（HTTP 级，W03）**：A 继承更新新上下文、B 覆盖保留并列需检查、历史快照与 legacy 依据表不动 | T17 迁移重跑 | P0 | 未验证（演练未执行） |
 | T06 并发发布/恢复 | P0 | **已实现且有验证证据（HTTP 级，W03）**：同基准并发恰一 201 一 409 且带字段差异、重复发布幂等、恢复产生新版本 ID 且中间历史保留 | T18 切换后回滚 | P0 | 未验证 |
 | T07 任务版本绑定 | P0 | 部分完成 | T19 三轮停止 | P1 | 部分完成（模拟 Provider 验证） |
-| T08 AI 内容边界 | P0 | 部分完成（写入边界成立，引用记录缺） | T20 异常停止 | P1 | 部分完成 |
+| T08 AI 内容边界 | P0 | **已实现且有验证证据（HTTP 级 + 领域级，W05）**：AI 结果只登记 `ai_content` 引用，写入正式素材/自动填事实/升级可信度均被拒 | T20 异常停止 | P1 | 部分完成 |
 | T09 影响分析阻断 | P0 | 部分完成（确定性子集通过） | T21 蒙版/原图 | P1 | 未验证 |
 | T10 并发不超花 | P0 | 已实现且有验证证据（`test/m05.js`） | T22 版本对比 | P1 | 未验证 |
 | T11 崩溃迟到写 | P0 | 未验证（无租约/fencing） | T23 批次部分失败 | P1 | 未验证 |
@@ -79,3 +79,13 @@
 | R03/R04/R05/R06/R07/R08/R09/R12 | 未变化（本包无商品/素材/生产链/界面改动） | — | — | 保持既有状态 |
 
 **如实边界（不得宣称已解决）**：① W04 的 V2 双单位账本/统一七态任务与 legacy `credits.mjs` 单单位账本/`jobs.mjs` 状态机是**两套并存语义**（统一属 P0-09 迁移）；② 报价费率为 `v2-demo-rate.1` **内部演示点数**，`testing:true`，不移植任何 V1 价格或套餐含量，不代表真实货币/模型价格/可购买权益（V03/V08 未冻结）；③ 本包**未启动真实异步 worker 进程**，租约/接管/迟到写用可注入 clock + 显式持久化动作验证状态与账本不变量（D24/X17），事件真实消费与重跑仍属 P0-07；④ 单进程 JSON `store.mutate` 串行化是本地事务边界，**多进程/事务数据库并发未达生产要求**（X16/BLOCKERS）；⑤ 全量 `npm test`、浏览器走查、真实模型/真实支付/生产迁移均未验证。
+
+## W05 后的状态更新（2026-11-29，本节优先于上方表格对应行）
+| 编号 | 更新后状态 | 新增实现位置 | 验收证据 | 结果 |
+|---|---|---|---|---|
+| R05 | **部分完成（W05 建立独立 V2 素材链：来源类型×职责正交、授权/版本/引用/AI 内容边界；与 legacy assets 两套并存）** | `src/v2/source-assets.mjs`；`src/store.mjs` 的 `v2_source_assets`/`v2_asset_versions`/`v2_asset_dependencies`/`v2_ai_references` 4 表；`src/api.mjs` `/api/v2/assets/*`；`src/v2/error-contract.mjs` `ASSET_ERROR_CATALOG` 18 码 | `test/v2-p0-05.js` 14/14（8 领域 + 6 HTTP）+ 三组回归 503 项 / 502 pass / 0 fail / 1 skipped | **T08 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；统一素材模型属 P0-09，R05 整体仍部分完成 |
+| T08 | **已实现且有验证证据（HTTP 级 + 领域级，W05）** | `validateAssetInput`（T08 裁决先于文件 IO）、`recordAiReference`（`ai_origin=ai_generated`/`fact_trust=not_fact`/`promoted_to_asset=false`）、`assertFactEvidence` | `AI_CONTENT_AS_FACT_FORBIDDEN`/`AI_FACT_AUTO_FILL_FORBIDDEN`/`AI_REFERENCE_NOT_FACT` 三类拒绝 + AI 引用只进 `v2_ai_references`、作事实依据被拒 | 通过（模拟） |
+| R02/T03/T04 | 保持 W02/W03/W04 已验收状态；W05 新增素材端点的未认证 401、跨租户 404（不泄漏存在性）、写操作 `requireV2Operation` 角色裁决 | `src/api.mjs` `v2AssetRoute` 走主链 | `test/v2-p0-05.js` HTTP 负例 | 通过（模拟） |
+| R03/R04/R06/R07/R08/R09/R10/R11/R12 | 未变化（本包无商品/生产链/账本/界面改动） | — | — | 保持既有状态 |
+
+**如实边界（不得宣称已解决）**：① W05 的 V2 素材链与 legacy `data.assets`/`image_dependencies`/`src/images.mjs` 上传链是**两套并存语义**，`/api/v2/assets/*` 不读写 legacy assets 表，统一属 P0-09 迁移；② 文件校验仅为文件头/尺寸/mime/sha256 + 声明一致性，**未接入真实 OCR/视觉模型、无病毒扫描、无真实对象存储/CDN**，私有内容只返回同源凭证下的内部 `object_key`/`sha256` 与 `no-store` 头，不生成公开 URL；③ 上传大小/数量上限标注 `testing:true` 属 **V04 待冻结配置**，不冒充已确认；④ AI 内容引用只是登记，未实现把 AI 结果正式发布为商品内容的生产链，也未做真实生成；⑤ 六态上传中 `validating/transferring/processing` 为服务端状态，未接真实分片传输/断点续传；⑥ 全量 `npm test`、浏览器走查、真实模型/支付/生产迁移、多进程事务并发边界均未验证。
