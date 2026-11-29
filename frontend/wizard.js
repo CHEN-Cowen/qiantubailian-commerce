@@ -149,6 +149,7 @@ const state = {
   perceptionKey: '',   // M-V2 用户选定的感知方向：预选背景 + 冻结 spec 时写入 atmosphere/color
   schemeId: '',        // M-V3 用户选定的方案卡：光影/留白按方案覆盖模板默认
   rejection: null,     // M-V3 方案全部不满意时的结构化反馈 { reasons, note }，仅本次会话参考
+  resolvedProfile: null, // M-V4 服务端解析后的生效画像（含逐字段来源），第 3 步加载
 };
 
 function showToast(message) {
@@ -1081,7 +1082,7 @@ async function renderPerceptionPanel() {
   if (!holder || !state.project) return;
   const template = state.templates.find(item => item.id === state.templateId) ?? null;
   try {
-    const [manifest, deck] = await Promise.all([
+    const [manifest, deck, resolvedProfile] = await Promise.all([
       loadStyleRefManifest(),
       api.recommendPerceptions({
         // 向导里的品类是粗分类（美妆/护肤），优先用它；没有才回落到项目档案。
@@ -1090,14 +1091,21 @@ async function renderPerceptionPanel() {
         purpose: template?.purpose ?? '',
         limit: 3,
       }),
+      loadResolvedProfile(),
     ]);
     perceptionDeck = deck;
+    state.resolvedProfile = resolvedProfile;
+    renderProfilePanel();
     holder.innerHTML = (deck.cards ?? []).map(card => perceptionCardHtml(card, manifest)).join('');
+    // 画像预选在草稿恢复之后：用户本次已选过方向（含草稿）就不抢选择权
+    applyProfilePreselect();
     // 草稿恢复：之前选过的方向仍在候选里就还原选中态与方案面板
     const restored = (deck.cards ?? []).find(card => card.key === state.perceptionKey);
     if (restored) renderSchemePanel(restored);
     const note = $('#wiz-perception-note');
     if (note) {
+      // 画像预选或 AI 建议提示已经接管提示位时，不再覆盖
+      if (note.dataset.profileNote === 'true') { return; }
       const missing = deck.missing_inputs ?? [];
       // 没有可用品类时三张卡都会说「没匹配到」，必须就地告诉用户怎么改善，而不是让他猜。
       note.textContent = missing.includes('category_unrecognized')
@@ -1199,6 +1207,138 @@ function confirmSchemeReject() {
   showToast('已记录反馈；可以换个方向再试，或直接用当前模板生成');
 }
 
+// ---------- M-V4 三级视觉偏好画像 ----------
+// 方向的中文名只在展示时使用；推荐与校验仍以服务端为唯一真源。
+const PERCEPTION_NAMES = {
+  quality_premium: '品质与档次',
+  professional_trust: '专业与可信',
+  natural_comfort: '自然与舒适',
+  emotion_lifestyle: '情绪与生活方式',
+  vital_innovation: '活力与创新',
+  practical_value: '实用与高性价比',
+  culture_heritage: '文化与传承',
+};
+
+// 与服务端 SOURCE_LABELS 逐字一致（ui-contract 断言锚定）；AI 建议必须带「未确认」。
+const PROFILE_SOURCE_LABELS = {
+  user_confirmed: '已确认',
+  behavior_inferred: '按你的操作记录',
+  ai_recommended: 'AI 建议，未确认',
+};
+
+const PROFILE_LEVEL_NAMES = { brand: '品牌', product: '商品', task: '本次任务' };
+
+/** 画像里值得展示的字段路径 → 中文标签；没列出的不展示（宁可少说不说错）。 */
+const PROFILE_FIELD_LABELS = {
+  'perception.primary': '视觉方向',
+  'perception.secondary': '次选方向',
+  'visual_preferences.scheme': '画面方案',
+  'visual_preferences.lighting': '光线',
+  'visual_preferences.whitespace': '留白',
+  'visual_preferences.background': '背景',
+};
+
+function profileFieldValue(resolved, path) {
+  const parts = path.split('.');
+  let value = resolved;
+  for (const part of parts) value = value?.[part];
+  if (typeof value !== 'string' || !value) return '';
+  if (path.startsWith('perception.')) return PERCEPTION_NAMES[value] ?? value;
+  if (path === 'visual_preferences.scheme') {
+    const name = value.split('.');
+    const schemeName = { a: 'A', b: 'B' }[name[1]] ?? name[1];
+    return `${PERCEPTION_NAMES[name[0]] ?? name[0]} · 方案${schemeName}`;
+  }
+  if (path === 'visual_preferences.lighting') return lightingLabel(value);
+  return value;
+}
+
+/** 第 3 步偏好面板：逐字段展示生效值与来源，可按级清除。 */
+function renderProfilePanel() {
+  const holder = $('#wiz-profile');
+  const body = $('#wiz-profile-body');
+  if (!holder || !body) return;
+  const resolved = state.resolvedProfile?.resolved ?? null;
+  const fields = resolved
+    ? Object.keys(PROFILE_FIELD_LABELS)
+      .filter(path => profileFieldValue(resolved, path))
+      .map(path => {
+        const source = resolved.sources?.[path] ?? 'behavior_inferred';
+        const from = state.resolvedProfile.resolved_from?.[path] ?? '';
+        const levelName = from ? PROFILE_LEVEL_NAMES[from] ?? '' : '';
+        return `<li><span class="wiz-profile-label">${escapeHtml(PROFILE_FIELD_LABELS[path])}</span>
+          <b>${escapeHtml(profileFieldValue(resolved, path))}</b>
+          <span class="wiz-profile-source${source === 'ai_recommended' ? ' is-unconfirmed' : ''}">${escapeHtml(PROFILE_SOURCE_LABELS[source] ?? '')}${levelName ? ` · ${escapeHtml(levelName)}` : ''}</span></li>`;
+      })
+    : [];
+  const clearButtons = [];
+  for (const level of ['product', 'brand']) {
+    const profile = state.resolvedProfile?.levels?.[level];
+    if (profile && Object.keys(profile.sources ?? {}).length > 0) {
+      clearButtons.push(`<button type="button" class="secondary" data-profile-clear="${level}" data-profile-scope="${escapeHtml(profile.scope_id)}">清除${escapeHtml(PROFILE_LEVEL_NAMES[level])}偏好</button>`);
+    }
+  }
+  holder.hidden = fields.length === 0 && clearButtons.length === 0;
+  body.innerHTML = fields.length === 0 && clearButtons.length === 0
+    ? ''
+    : `<ul class="wiz-profile-list">${fields.join('')}</ul>
+       ${clearButtons.length > 0 ? `<div class="wiz-profile-actions">${clearButtons.join('')}</div>` : ''}`;
+}
+
+async function loadResolvedProfile() {
+  if (!state.project) { state.resolvedProfile = null; return null; }
+  try {
+    state.resolvedProfile = await api.resolveVisualProfile({ project_id: state.project.id });
+  } catch {
+    state.resolvedProfile = null;
+  }
+  return state.resolvedProfile;
+}
+
+/**
+ * 已确认偏好自动预选方向。边界（诚实边界 5）：
+ * 只有 user_confirmed / behavior_inferred 才预选；ai_recommended 只提示，不替用户选。
+ */
+function applyProfilePreselect() {
+  const resolved = state.resolvedProfile?.resolved ?? null;
+  if (!resolved || state.perceptionKey) return;
+  const preferred = resolved.perception?.primary ?? '';
+  const source = resolved.sources?.['perception.primary'] ?? '';
+  if (!preferred) return;
+  const note = $('#wiz-perception-note');
+  if (source === 'ai_recommended') {
+    if (note) { note.textContent = `AI 曾建议「${PERCEPTION_NAMES[preferred] ?? preferred}」，还没被你确认过，选了才算数`; note.dataset.profileNote = 'true'; }
+    return;
+  }
+  const card = perceptionDeck?.cards?.find(item => item.key === preferred);
+  if (!card) return;
+  choosePerception(preferred);
+  if (note) { note.textContent = `已按你保存的风格偏好预选「${card.name}」（${PROFILE_SOURCE_LABELS[source] ?? ''}），可以换`; note.dataset.profileNote = 'true'; }
+}
+
+async function saveStyleProfile() {
+  const checkbox = $('#wiz-remember-style');
+  if (!checkbox?.checked || !state.perceptionKey || !state.project) return;
+  const card = perceptionDeck?.cards?.find(item => item.key === state.perceptionKey);
+  const scheme = (card?.schemes ?? []).find(item => item.id === state.schemeId) ?? null;
+  const brandId = $('#wiz-brand')?.value ?? '';
+  const level = brandId ? 'brand' : 'product';
+  const scopeId = brandId || state.project.id;
+  const patch = { perception: { primary: state.perceptionKey }, visual_preferences: {} };
+  if (scheme) {
+    patch.visual_preferences.scheme = scheme.id;
+    patch.visual_preferences.lighting = scheme.lighting;
+    patch.visual_preferences.whitespace = scheme.whitespace;
+    patch.visual_preferences.background = scheme.background;
+  }
+  try {
+    await api.putVisualProfile({ level, scope_id: scopeId, source: 'user_confirmed', patch });
+    showToast(brandId ? '已保存到品牌配方，之后的商品默认沿用' : '已保存到这个商品，下次做同款默认沿用');
+  } catch (error) {
+    showToast(`风格偏好保存失败，不影响本次生成：${errorText(error)}`);
+  }
+}
+
 function backgroundFixList(result) {
   const conflicts = [...(result?.payload?.conflicts?.pending ?? []), ...(result?.payload?.conflicts?.unresolvable ?? [])];
   const holder = $('#wiz-bg-fixes');
@@ -1277,6 +1417,17 @@ function renderStrategySummary() {
     const labels = SCHEME_REJECT_OPTIONS.filter(option => state.rejection.reasons.includes(option.key)).map(option => option.label);
     const text = [...labels, state.rejection.note].filter(Boolean).join('、');
     if (text) rows.push(`<p class="wiz-strategy-line is-muted">你的反馈：${escapeHtml(text)}（已记录，未自动改方案）</p>`);
+  }
+  // M-V4：有方向选择时才提供"记住偏好"；写入层级由是否选了品牌配方决定
+  const rememberWrap = $('#wiz-remember-wrap');
+  const rememberNote = $('#wiz-remember-note');
+  if (rememberWrap && rememberNote) {
+    const brandId = $('#wiz-brand')?.value ?? '';
+    rememberWrap.hidden = !card;
+    rememberNote.hidden = !card;
+    rememberNote.textContent = card
+      ? (brandId ? '保存到品牌配方，之后用这个配方的商品都默认沿用' : '只保存到这个商品，下次做同款默认沿用')
+      : '';
   }
   rows.push('<p class="wiz-strategy-line is-muted">商品主体、包装与文字按已确认事实保护，不会为视觉风格改动；参考图仅示意方向，不是你的商品。</p>');
   holder.innerHTML = rows.join('');
@@ -1645,6 +1796,7 @@ async function onGenerate() {
       });
       state.specVersion = specResult.spec.version;
       state.project.spec_head_version = specResult.spec.version;
+      await saveStyleProfile(); // M-V4：勾选了"记住偏好"才生效；保存失败不影响本次生成
       state.phase = 'quoting';
       button.textContent = '正在获取真实报价…';
       const quoteResult = await api.createQuote({ project_id: state.project.id, spec_version: state.specVersion });
@@ -1957,6 +2109,18 @@ export function initWizard() {
     chip.classList.toggle('selected');
   });
   $('#wiz-scheme-reject-confirm')?.addEventListener('click', confirmSchemeReject);
+  $('#wiz-profile-body')?.addEventListener('click', async event => {
+    const button = event.target.closest('[data-profile-clear]');
+    if (!button) return;
+    try {
+      await api.deleteVisualProfile(button.dataset.profileClear, button.dataset.profileScope);
+      showToast('已清除该级风格偏好');
+      await loadResolvedProfile();
+      renderProfilePanel();
+    } catch (error) {
+      showToast(`清除失败：${errorText(error)}`);
+    }
+  });
   $('#wiz-bg-filter')?.addEventListener('click', event => {
     const chip = event.target.closest('[data-bg-filter]');
     if (!chip) return;
@@ -1971,7 +2135,12 @@ export function initWizard() {
     void refreshPreview();
   });
   $('#wiz-to-pay')?.addEventListener('click', () => void enterStep4());
-  $('#wiz-back-4')?.addEventListener('click', () => setStep(3));
+  $('#wiz-back-4')?.addEventListener('click', async () => {
+    setStep(3);
+    // 冻结时可能刚保存了画像，回到第 3 步要重拉，面板不能停留在旧状态
+    await loadResolvedProfile();
+    renderProfilePanel();
+  });
   $('#wiz-pay-blockers')?.addEventListener('click', event => {
     const button = event.target.closest('[data-pay-fix]');
     if (!button) return;

@@ -398,6 +398,10 @@
               <button type="button" class="wiz-scheme-reject-toggle" id="wiz-scheme-reject-toggle">都不喜欢</button>
             </div>
             <p class="wiz-perception-rule">不管选哪个，商品永远是主角，第一眼就能看清</p>
+            <details class="wiz-profile" id="wiz-profile" hidden>
+              <summary>我的风格偏好</summary>
+              <div class="wiz-profile-body" id="wiz-profile-body"></div>
+            </details>
           </section>
           <section class="wiz-bg" id="wiz-bg">
             <div class="wiz-bg-head">
@@ -441,6 +445,8 @@
         <section class="wiz-panel" data-wiz-panel="4" hidden>
           <h3 class="wiz-section-title">确认报价与生成 <span>费用以服务端报价为准，点击后先锁定配置再取价</span></h3>
           <section class="wiz-strategy" id="wiz-strategy" hidden></section>
+          <label class="wiz-check" id="wiz-remember-wrap" hidden><input type="checkbox" id="wiz-remember-style"> 记住这套风格偏好</label>
+          <p class="wiz-hint" id="wiz-remember-note" hidden></p>
           <div id="wiz-pay-summary"></div>
           <div id="wiz-pay-blockers"></div>
           <section class="wiz-quote" id="wiz-quote" hidden></section>

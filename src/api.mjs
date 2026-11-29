@@ -16,6 +16,10 @@ import {
 } from './product-context.mjs';
 import { createOcrFromEnv, extractionCandidates } from './ocr.mjs';
 import { PERCEPTION_KEYS, buildDirectionCards, recommendPerceptions, resolveVisualStrategy } from './perception.mjs';
+import {
+  PROFILE_LEVELS, PROFILE_SOURCES, applyPatch, emptyProfile, isProfileEmpty, profileKey,
+  resolveProfiles, validateProfilePatch,
+} from './visual-profile.mjs';
 import { createVisualReviewerFromEnv } from './visual-review.mjs';
 import {
   buildRevisionRequest, createRevisionPlannerFromEnv, loadRefinerRules,
@@ -330,6 +334,115 @@ export function createApi({
     });
   }
 
+  // ---------- M-V4 三级视觉偏好画像 ----------
+
+  /**
+   * scope 归属校验：不存在或跨租户一律 404（不泄漏存在性，与既有契约一致）。
+   * brand 锚定品牌套件；product 锚定项目；task 锚定 run（M-V5 修订链路写入，这里先支持存储）。
+   */
+  function assertProfileScope(data, ctx, level, scopeId) {
+    if (level === 'brand') return findBrandKit(data, ctx, scopeId);
+    if (level === 'product') return findProject(data, ctx, scopeId);
+    const run = data.runs?.[scopeId];
+    if (!run || run.tenant_id !== ctx.tenantId) throw new ApiError(404, 'NOT_FOUND', '任务不存在');
+    return run;
+  }
+
+  /** M-V4：查看画像列表（租户内全部，条目很小，不做分页）。 */
+  function listVisualProfilesRoute(ctx, send) {
+    return store.read(data => {
+      const items = Object.values(data.visual_profiles)
+        .filter(profile => profile.tenant_id === ctx.tenantId)
+        .map(profile => ({ ...profile }));
+      send(200, {
+        items,
+        note: '画像逐字段记录来源；「AI 建议，未确认」不等于你确认过的偏好。',
+      });
+    });
+  }
+
+  /**
+   * M-V4：按项目解析生效画像（brand + product；task 级按 run 锚定，在修订链路里合并）。
+   * 品牌套件未指定或不属于租户时只降级不报错——读端点不泄漏套件存在性。
+   */
+  function resolveVisualProfileRoute(ctx, query, send) {
+    const projectId = String(query?.get('project_id') ?? '').trim();
+    const brandKitId = String(query?.get('brand_kit_id') ?? '').trim();
+    if (!projectId) throw new ApiError(422, 'INVALID_PROJECT', 'project_id 必填');
+    return store.read(data => {
+      const project = findProject(data, ctx, projectId);
+      const product = data.visual_profiles[profileKey('product', project.id)] ?? null;
+      let brand = null;
+      if (brandKitId) {
+        const found = data.visual_profiles[profileKey('brand', brandKitId)];
+        if (found && found.tenant_id === ctx.tenantId) brand = found;
+      }
+      const effectiveBrand = isProfileEmpty(brand) ? null : brand;
+      const effectiveProduct = isProfileEmpty(product) ? null : product;
+      const resolved = resolveProfiles({ brand: effectiveBrand, product: effectiveProduct });
+      send(200, {
+        ...resolved,
+        levels: { brand, product, task: null },
+        rule_note: '画像逐字段按 任务 > 商品 > 品牌 取值并保留来源；AI 建议未经你确认不作为已确认偏好。',
+      });
+    });
+  }
+
+  /** M-V4：写入/更新画像。来源必填且只能三种；补丁字段非法 422，不静默丢弃。 */
+  async function putVisualProfileRoute(ctx, req, send) {
+    const body = await readJson(req).catch(() => ({}));
+    const level = body?.level;
+    const scopeId = typeof body?.scope_id === 'string' ? body.scope_id.trim() : '';
+    const source = body?.source ?? 'user_confirmed';
+    const patch = body?.patch ?? {};
+    if (!PROFILE_LEVELS.includes(level)) {
+      throw new ApiError(422, 'INVALID_LEVEL', `level 只能是 ${PROFILE_LEVELS.join(' / ')}`);
+    }
+    if (!scopeId) throw new ApiError(422, 'INVALID_SCOPE', 'scope_id 必填');
+    if (!PROFILE_SOURCES.includes(source)) {
+      throw new ApiError(422, 'INVALID_SOURCE', `source 只能是 ${PROFILE_SOURCES.join(' / ')}`);
+    }
+    const problems = validateProfilePatch(patch);
+    if (problems.length > 0) {
+      throw new ApiError(422, 'INVALID_PROFILE_PATCH', '画像字段不合法', { problems });
+    }
+    const result = await store.mutate(data => {
+      assertProfileScope(data, ctx, level, scopeId);
+      const key = profileKey(level, scopeId);
+      const existing = data.visual_profiles[key] ?? null;
+      const at = clock();
+      const profile = existing ?? { ...emptyProfile(level, scopeId), tenant_id: ctx.tenantId, created_at: at };
+      if (profile.tenant_id !== ctx.tenantId) throw new ApiError(404, 'NOT_FOUND', '画像不存在');
+      const applied = applyPatch(profile, patch, { source, at });
+      data.visual_profiles[key] = profile;
+      return { profile, skipped: applied.skipped };
+    });
+    send(200, {
+      saved: result.profile,
+      skipped_fields: result.skipped,
+      note: result.skipped.length > 0
+        ? '部分字段你已确认过，AI 建议未覆盖；需要修改请先清除再保存。'
+        : '画像已保存，逐字段来源见 sources。',
+    });
+  }
+
+  /** M-V4：删除画像（编辑 UI 的"清除"）。删除也要求 scope 归属校验，防止探测。 */
+  async function deleteVisualProfileRoute(ctx, level, scopeId, send) {
+    if (!PROFILE_LEVELS.includes(level)) {
+      throw new ApiError(422, 'INVALID_LEVEL', `level 只能是 ${PROFILE_LEVELS.join(' / ')}`);
+    }
+    const scope = typeof scopeId === 'string' ? scopeId.trim() : '';
+    if (!scope) throw new ApiError(422, 'INVALID_SCOPE', 'scope_id 必填');
+    await store.mutate(data => {
+      assertProfileScope(data, ctx, level, scope);
+      const existing = data.visual_profiles[profileKey(level, scope)];
+      if (!existing || existing.tenant_id !== ctx.tenantId) throw new ApiError(404, 'NOT_FOUND', '画像不存在');
+      delete data.visual_profiles[profileKey(level, scope)];
+      return true;
+    });
+    send(200, { deleted: true, level, scope_id: scope });
+  }
+
   async function dispatch(req, res, route, send) {
     const query = new URLSearchParams(req.url.includes('?') ? req.url.slice(req.url.indexOf('?') + 1) : '');
     const rest = route.split('/').filter(part => part !== '').slice(1);
@@ -369,6 +482,20 @@ export function createApi({
     if (resource === 'perceptions' && rest.length === 2 && rest[1] === 'recommend') {
       requireMethod(method, ['POST']);
       return recommendPerceptionRoute(req, send);
+    }
+    // M-V4：三级视觉偏好画像（品牌/商品/任务）。读写都锚定租户内真实存在的项目/品牌/任务。
+    if (resource === 'visual-profiles') {
+      if (rest.length === 2 && rest[1] === 'resolve') {
+        requireMethod(method, ['GET', 'HEAD']);
+        return resolveVisualProfileRoute(ctx, query, send);
+      }
+      if (rest.length === 1 && method === 'PUT') return putVisualProfileRoute(ctx, req, send);
+      if (rest.length === 1) { requireMethod(method, ['GET', 'HEAD', 'PUT']); return listVisualProfilesRoute(ctx, send); }
+      if (rest.length === 3) {
+        requireMethod(method, ['DELETE']);
+        return deleteVisualProfileRoute(ctx, rest[1], rest[2], send);
+      }
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
     }
     // E07：首页待办聚合（变更 / 替换 / 核对 / 问题 / 说明图 / 任务），按未知、失败、待复核、已采用分组
     if (resource === 'todos' && rest.length === 1) {
@@ -1025,6 +1152,8 @@ export function createApi({
       case 'credits': return 'credits:read';
       // M-V1：感知方向推荐只做纯计算，读项目信息即可，不需要写权限
       case 'perceptions': return 'project:read';
+      // M-V4：画像读走 project:read；写入/清除画像影响后续默认风格，需要 project:write
+      case 'visual-profiles': return write ? 'project:write' : 'project:read';
       case 'quotes': return write ? 'quote:create' : 'quote:read';
       case 'runs': {
         if (second === undefined) return write ? 'run:create' : 'run:read';

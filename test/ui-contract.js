@@ -872,3 +872,32 @@ test('M-V3 方案卡对比与追问：结构、诚实文案、策略确认与方
   assert.match(wizard, /function renderStrategySummary/);
   assert.match(wizard, /if \(state\.schemeId\) body\.scheme = state\.schemeId;/);
 });
+
+test('M-V4 三级画像：面板结构、来源标签诚实、写入与清除接线', async () => {
+  const [html, wizard, style] = await Promise.all([read('index.html'), read('wizard.js'), read('style.css')]);
+  // 第 3 步画像面板与第 4 步记忆勾选
+  assert.ok(html.includes('id="wiz-profile"'), '缺少风格偏好面板');
+  assert.ok(html.includes('id="wiz-profile-body"'), '缺少画像内容容器');
+  assert.ok(html.includes('id="wiz-remember-style"'), '缺少记住风格偏好勾选');
+  // 来源标签：AI 建议必须带「未确认」，不得展示成已确认
+  assert.match(wizard, /ai_recommended: 'AI 建议，未确认'/);
+  assert.match(wizard, /user_confirmed: '已确认'/);
+  assert.match(wizard, /behavior_inferred: '按你的操作记录'/);
+  // 诚实边界 5：AI 建议只提示不预选
+  assert.match(wizard, /选了才算数/);
+  assert.match(wizard, /function applyProfilePreselect/);
+  assert.match(wizard, /function renderProfilePanel/);
+  assert.match(wizard, /function saveStyleProfile/);
+  assert.match(wizard, /await saveStyleProfile\(\)/, '冻结成功后必须尝试写入画像');
+  // 写入来源必须是 user_confirmed（用户勾选确认的动作）
+  assert.match(wizard, /source: 'user_confirmed'/);
+  // 清除按钮接线到 DELETE
+  assert.match(wizard, /data-profile-clear/);
+  assert.match(wizard, /api\.deleteVisualProfile/);
+  assert.match(wizard, /api\.resolveVisualProfile/);
+  assert.match(wizard, /api\.putVisualProfile/);
+  // 样式与解析端点（服务端真源）
+  assert.match(style, /\.wiz-profile-source/);
+  assert.match(style, /\.wiz-profile-source\.is-unconfirmed/);
+  assert.match(wizard, /profileNote/, '画像接管提示位时必须标记，避免被默认提示覆盖');
+});

@@ -206,6 +206,18 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .wiz-strategy-line{margin:0 0 4px;font-size:12px;color:var(--ink);line-height:1.7}
 .wiz-strategy-line:last-child{margin-bottom:0}
 .wiz-strategy-line.is-muted{color:var(--muted)}
+/* M-V4 三级视觉偏好画像：逐字段展示生效值与来源；AI 建议未确认的来源必须可辨 */
+.wiz-profile{margin-top:8px;border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px 12px;background:var(--surface)}
+.wiz-profile>summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--brand);padding:2px 0}
+.wiz-profile[open]>summary{margin-bottom:6px}
+.wiz-profile-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.wiz-profile-list li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;font-size:12px;line-height:1.6}
+.wiz-profile-label{color:var(--muted)}
+.wiz-profile-list b{color:var(--ink);font-weight:600}
+.wiz-profile-source{color:var(--faint);margin-left:auto}
+.wiz-profile-source.is-unconfirmed{color:#7A4A10}
+.wiz-profile-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.wiz-profile-actions .secondary{padding:5px 9px;font-size:12px}
 .wiz-bg{border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px;background:var(--surface-alt)}
 .wiz-bg-head{display:flex;justify-content:space-between;gap:14px;align-items:flex-start;flex-wrap:wrap}
 .wiz-bg-head h4{margin:0 0 4px;font-size:12px;color:var(--brand-strong)}

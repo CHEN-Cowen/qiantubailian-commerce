@@ -130,6 +130,11 @@ export const api = {
   listTemplates: () => call('/api/catalog/templates'),
   // M-V1：感知方向推荐是纯计算端点，不调模型、不写状态；入参为档案字段而非图片
   recommendPerceptions: payload => call('/api/perceptions/recommend', { method: 'POST', json: payload }),
+  // M-V4：三级视觉偏好画像（品牌/商品/任务），服务端唯一存储，逐字段带来源标记
+  resolveVisualProfile: query => call(`/api/visual-profiles/resolve?${new URLSearchParams(query)}`),
+  listVisualProfiles: () => call('/api/visual-profiles'),
+  putVisualProfile: payload => call('/api/visual-profiles', { method: 'PUT', json: payload }),
+  deleteVisualProfile: (level, scopeId) => call(`/api/visual-profiles/${encodeURIComponent(level)}/${encodeURIComponent(scopeId)}`, { method: 'DELETE' }),
   getTemplate: id => call(`/api/catalog/templates/${encodeURIComponent(id)}`),
   listChannelRules: () => call('/api/catalog/channel-rules'),
   listBrandKits: () => call('/api/brand-kits'),

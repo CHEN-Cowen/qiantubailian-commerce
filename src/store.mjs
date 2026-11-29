@@ -44,6 +44,8 @@ const TABLES = Object.freeze([
   'explainers',
   // P3：修订规划建议（绑定报告与成品版本；人工确认后才执行，幂等键防重复提交）
   'revision_plans',
+  // M-V4：三级视觉偏好画像（品牌/商品/任务；逐字段带来源标记，主键 `${level}:${scopeId}`）
+  'visual_profiles',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -63,6 +65,7 @@ const EMPTY_DATA = () => ({
   question_groups: {},
   explainers: {},
   revision_plans: {},
+  visual_profiles: {},
 });
 
 function normalize(raw) {
