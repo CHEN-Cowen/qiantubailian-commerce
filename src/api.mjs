@@ -50,6 +50,24 @@ import {
   getAsset, getVersion, listAssets as listV2Assets, listVersions, listDependencies, listAiReferences,
   assetContentRef, presentAsset,
 } from './v2/source-assets.mjs';
+// V2-W06：游客会话、注册认领迁移与清理互斥。全部加 v2 前缀别名，
+// 避免与 createApi 内部同名函数/常量冲突（DECISIONS X19/X20）。
+import {
+  GUEST_TABLES as V2_GUEST_TABLES,
+  GUEST_ITEM_KINDS as V2_GUEST_ITEM_KINDS,
+  normalizeGuestLimits as v2NormalizeGuestLimits,
+  makeGuestSession as v2MakeGuestSession,
+  resolveGuestByToken as v2ResolveGuestByToken,
+  addGuestItem as v2AddGuestItem,
+  listGuestItems as v2ListGuestItems,
+  guestMigrationManifest as v2GuestMigrationManifest,
+  planGuestClaim as v2PlanGuestClaim,
+  applyMigration as v2ApplyMigration,
+  runGuestCleanup as v2RunGuestCleanup,
+  getMigration as v2GetMigration,
+  presentGuestSession as v2PresentGuestSession,
+  presentMigration as v2PresentMigration,
+} from './v2/guest-session.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -210,8 +228,17 @@ export function createApi({
   emailRecoveryConfigured = false,
   // V2-W02：邀请有效期可由宿主配置；店铺邀请过期策略当前仍属待冻结项 A02。
   invitationTtlMs = INVITATION_DEFAULT_TTL_MS,
+  // V2-W06：游客保留期/上传与调用限额属 V04 待冻结，必须由宿主注入；
+  // 未注入时使用测试保护值并标 testing:true，不冒充产品定值。
+  guestLimits: injectedGuestLimits = null,
 } = {}) {
   if (!store) throw new Error('API 缺少存储实例');
+  // V2-W06：V04 未冻结，所有游客限额与保留期由宿主注入；默认值仅为测试保护值。
+  const guestLimitsCheck = v2NormalizeGuestLimits(injectedGuestLimits ?? {
+    ttlMs: 6 * 60 * 60 * 1000, maxItems: 20, maxCalls: 20,
+  });
+  if (!guestLimitsCheck.ok) throw new Error('游客限额配置无效（V04 待冻结，需注入正整数 ttlMs/maxItems/maxCalls）');
+  const guestLimits = guestLimitsCheck.limits;
   if (!Array.isArray(allowedTenants) || allowedTenants.length === 0) throw new Error('API 租户配置无效');
   if (!Number.isInteger(initialCredits) || initialCredits < 0) throw new Error('初始额度配置无效');
   if (!Number.isInteger(invitationTtlMs) || invitationTtlMs < INVITATION_MIN_TTL_MS) throw new Error('邀请有效期配置无效');
@@ -509,6 +536,13 @@ export function createApi({
       requireMethod(method, ['POST']);
       return acceptInvitationRoute(req, rest[2], send);
     }
+    // V2-W06 / R01：游客会话端点无需注册即可调用，故前置到 resolveContext 之前。
+    // 与 D13/X05 同口径：这不是可复制的鉴权旁路——不使用 demo 身份、不解析会话，
+    // 自备 assertSameOrigin + 凭证哈希校验（明文凭证走 X-Guest-Token 头，绝不落盘）。
+    // 登录后的认领/迁移查询/清理端点 rest[2] 不是 'sessions'，仍走下面的统一主链。
+    if (rest[0] === 'v2' && rest[1] === 'guest' && rest[2] === 'sessions') {
+      return guestPublicRoute(req, rest, method, send);
+    }
     // V2-W02：微信支付回调是唯一允许前置的路由——支付网关不带会话凭证，
     // 验签/解密是服务端第一闸口（wechatNotifyRoute 内 verifyNotify），ctx 刻意传 null。
     // 这是支付协议所需，不是通用模式：任何新增端点都不得复制此前置旁路，
@@ -605,6 +639,10 @@ export function createApi({
     // 与 W01–W04 一样走统一主链；写裁决在端点内 requireV2Operation，不复制前置旁路。
     if (resource === 'v2' && rest[1] === 'assets') {
       return v2AssetRoute(ctx, req, rest, method, send);
+    }
+    // V2-W06：注册认领迁移、迁移查询与清理（登录后），走统一主链 + requireV2Operation。
+    if (resource === 'v2' && rest[1] === 'guest') {
+      return v2GuestRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -8941,6 +8979,160 @@ export function createApi({
     if (!blob) throw new ApiError(410, 'CONTENT_MISSING', '素材文件已不可用，请重新上传');
     // 私有交付：不带公开 Content-Disposition、不设可缓存头，越权在 assetContentRef 已按 404 处理。
     send(200, blob, ref.mime, { 'Cache-Control': 'no-store', 'X-V2-Private-Asset': 'true' });
+  }
+
+  // ============ V2-W06：游客会话、注册认领迁移与清理互斥 ============
+  function guestTokenOf(req) {
+    const raw = req.headers['x-guest-token'];
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  function guestV2Guard(result) {
+    if (result?.ok) return result;
+    throw v2Fail(result?.code ?? 'INTERNAL_ERROR');
+  }
+
+  async function guestReadBody(req) {
+    try {
+      const body = await readJson(req);
+      return body && typeof body === 'object' ? body : {};
+    } catch {
+      return {}; // 创建会话允许无 body
+    }
+  }
+
+  /** 未登录的游客公开端点：自备 Origin + 凭证哈希校验，不使用 demo 身份、不复制鉴权旁路。 */
+  async function guestPublicRoute(req, rest, method, send) {
+    const at = new Date(clock());
+    if (rest.length === 3) {
+      requireMethod(method, ['POST']);
+      assertSameOrigin(req);
+      const body = await guestReadBody(req);
+      const result = await store.mutate(data => v2MakeGuestSession(data, {
+        limits: guestLimits, at,
+        source: body?.source ?? undefined,
+        clientTag: body?.client_tag ?? null,
+      }));
+      guestV2Guard(result);
+      return send(201, {
+        module: 'V2-W06', testing: true,
+        guest_id: result.guest_id,
+        token: result.token,
+        expires_at: result.expires_at,
+        limits: result.session.limits,
+        note: '明文凭证只在此响应出现一次，请保存用于刷新恢复与注册认领；会话 ID 本身不是访问凭证。',
+      });
+    }
+    const guestId = rest[3];
+    const token = guestTokenOf(req);
+    if (rest.length === 4) {
+      requireMethod(method, ['GET', 'HEAD']);
+      // 用 mutate 而非 read：过期要把 session.status/cleanup_pending 真正落盘，
+      // 否则「过期先禁止新生产并进入清理待办」只停留在只读副本上。
+      const result = await store.mutate(data => {
+        const resolved = v2ResolveGuestByToken(data, guestId, token, at);
+        if (!resolved.ok) return resolved;
+        return { ok: true, session: v2PresentGuestSession(resolved.session, at), state: resolved.status };
+      });
+      guestV2Guard(result);
+      return send(200, { module: 'V2-W06', ...result });
+    }
+    if (rest.length === 5 && rest[4] === 'items') {
+      if (method === 'POST') {
+        assertSameOrigin(req);
+        const body = await guestReadBody(req);
+        const result = await store.mutate(data => v2AddGuestItem(data, {
+          guestId, token, kind: body?.kind, payload: body?.payload ?? {},
+          objectKey: body?.object_key ?? null, sha256Hex: body?.sha256 ?? null, at,
+        }));
+        guestV2Guard(result);
+        return send(201, { module: 'V2-W06', item: result.item });
+      }
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      const result = await store.read(data => v2ListGuestItems(data, guestId, token, at));
+      guestV2Guard(result);
+      return send(200, { module: 'V2-W06', ...result });
+    }
+    if (rest.length === 5 && rest[4] === 'manifest') {
+      requireMethod(method, ['GET', 'HEAD']);
+      const result = await store.read(data => v2GuestMigrationManifest(data, guestId, token, at));
+      guestV2Guard(result);
+      return send(200, { module: 'V2-W06', ...result });
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  /** 登录后的游客能力：认领迁移、迁移查询、清理触发。统一主链 + requireV2Operation。 */
+  async function v2GuestRoute(ctx, req, rest, method, send) {
+    const at = new Date(clock());
+    const parts = rest.slice(2);
+    if (parts.length === 1 && parts[0] === 'claims') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await guestReadBody(req);
+      const guestId = String(body?.guest_id ?? '').trim();
+      const token = guestTokenOf(req);
+      // 锁定会话 → 建 migration_job → 断点续跑迁移必须在同一个 store.mutate draft 内，
+      // 避免「清理与认领并发」出现 TOCTOU（T02）。
+      const result = await store.mutate(data => {
+        const planned = v2PlanGuestClaim(data, {
+          guestId, token, accountId: ctx.accountId, tenantId: ctx.tenantId,
+          targetWorkspaceType: body?.target_workspace_type ?? 'personal',
+          shopTransferConfirmed: Boolean(body?.shop_transfer_confirmed),
+          claimKey: body?.claim_key ?? null, at,
+        });
+        if (!planned.ok) return planned;
+        const applied = v2ApplyMigration(data, {
+          migrationId: planned.migration.migration_id, accountId: ctx.accountId,
+          at, taskStates: body?.task_states ?? null,
+        });
+        return {
+          ok: true,
+          migration: v2PresentMigration(v2GetMigration(data, planned.migration.migration_id)),
+          claim_idempotent: Boolean(planned.idempotent),
+          migration_result: {
+            ok: Boolean(applied.ok), code: applied.code ?? null,
+            deferred: Boolean(applied.deferred),
+            mapped_count: applied.mapped_count ?? null,
+          },
+        };
+      });
+      guestV2Guard(result);
+      return send(result.claim_idempotent ? 200 : 201, { module: 'V2-W06', ...result });
+    }
+    if (parts.length === 2 && parts[0] === 'migrations') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const migration = await store.read(data => v2GetMigration(data, parts[1]));
+      // 跨账户按 404 处理，不泄漏迁移任务存在性。
+      if (!migration || migration.account_id !== ctx.accountId) {
+        throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+      }
+      return send(200, { module: 'V2-W06', migration: v2PresentMigration(migration) });
+    }
+    if (parts.length === 1 && parts[0] === 'cleanup') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'archive_assets');
+      const body = await guestReadBody(req);
+      const result = await store.mutate(data => v2RunGuestCleanup(data, {
+        at, guestIds: Array.isArray(body?.guest_ids) ? body.guest_ids : null,
+        confirm: Boolean(body?.confirm),
+      }));
+      guestV2Guard(result);
+      return send(200, { module: 'V2-W06', ...result });
+    }
+    if (parts.length === 1 && parts[0] === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, {
+        module: 'V2-W06', testing: true,
+        limits: guestLimits, item_kinds: V2_GUEST_ITEM_KINDS, tables: V2_GUEST_TABLES,
+        note: '游客保留期/上传与调用限额属 V04 待冻结配置；会话 ID 不是访问凭证，需保存明文凭证用于刷新恢复与注册认领。',
+      });
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   }
 }
 

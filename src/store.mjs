@@ -61,6 +61,9 @@ const TABLES = Object.freeze([
   // V2-W05：素材来源约束（来源类型×职责、授权、版本 append-only、引用依赖、AI 内容引用）
   // 与 legacy assets 单表并存，不改写历史任务依据；旧数据缺表按空表补齐。
   'v2_source_assets', 'v2_asset_versions', 'v2_asset_dependencies', 'v2_ai_references',
+  // V2-W06：游客会话（独立表，不塞进 sessions 以免被 pruneAuthState 在注册前误清理）、
+  // 临时条目与注册认领迁移任务；与 legacy sessions/accounts 并存，旧数据缺表按空表补齐。
+  'v2_guest_sessions', 'v2_guest_items', 'v2_guest_migrations',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -88,6 +91,7 @@ const EMPTY_DATA = () => ({
   v2_quotes: {},
   v2_tasks: {}, v2_task_items: {}, v2_task_attempts: {}, v2_outbox_events: {},
   v2_source_assets: {}, v2_asset_versions: {}, v2_asset_dependencies: {}, v2_ai_references: {},
+  v2_guest_sessions: {}, v2_guest_items: {}, v2_guest_migrations: {},
 });
 
 function normalize(raw) {

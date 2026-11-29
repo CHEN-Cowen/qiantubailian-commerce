@@ -55,6 +55,32 @@ export class ApiFailure extends Error {
   }
 }
 
+/**
+ * V2-W06：游客公开端点不能等待登录闸口（此时本来就没登录），也不带会话 CSRF。
+ * 明文恢复凭证只走独立请求头 X-Guest-Token，不写 URL、不落 localStorage。
+ */
+async function guestCall(route, { method = 'GET', json, headers = {} } = {}) {
+  const hasJson = json !== undefined;
+  const response = await fetch(route, {
+    method,
+    credentials: 'same-origin',
+    headers: { ...(hasJson ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: hasJson ? JSON.stringify(json) : undefined,
+  });
+  const text = await response.text();
+  let payload = null;
+  try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+  if (!response.ok) {
+    throw new ApiFailure(
+      response.status,
+      payload?.error ?? 'REQUEST_FAILED',
+      payload?.message ?? `请求失败（HTTP ${response.status}）`,
+      payload?.details,
+    );
+  }
+  return payload;
+}
+
 async function call(route, { json, headers = {}, ...rest } = {}) {
   // R01：生产模式下登录闸口未通过前，业务请求一律等待，避免刷出一屏 401
   if (window.__qtbAuthReady) await window.__qtbAuthReady;
@@ -465,4 +491,26 @@ export const api = {
   /** AI 结果只登记为内容引用：服务端固定 ai_generated、fact_trust=not_fact，不转存正式素材。 */
   v2RecordAiReference: body => call('/api/v2/assets/ai-references', { method: 'POST', json: body }),
   v2ListAiReferences: () => call('/api/v2/assets/ai-references'),
+
+  // V2-W06：游客会话、注册认领迁移与清理（凭证走独立头；界面贯通属 P0-10）
+  v2CreateGuestSession: (body = {}) => guestCall('/api/v2/guest/sessions', { method: 'POST', json: body }),
+  v2GetGuestSession: (guestId, token) => guestCall(
+    `/api/v2/guest/sessions/${encodeURIComponent(guestId)}`,
+    { headers: { 'X-Guest-Token': token } }),
+  v2AddGuestItem: (guestId, token, body) => guestCall(
+    `/api/v2/guest/sessions/${encodeURIComponent(guestId)}/items`,
+    { method: 'POST', headers: { 'X-Guest-Token': token }, json: body }),
+  v2ListGuestItems: (guestId, token) => guestCall(
+    `/api/v2/guest/sessions/${encodeURIComponent(guestId)}/items`,
+    { headers: { 'X-Guest-Token': token } }),
+  v2GuestMigrationManifest: (guestId, token) => guestCall(
+    `/api/v2/guest/sessions/${encodeURIComponent(guestId)}/manifest`,
+    { headers: { 'X-Guest-Token': token } }),
+  // 认领发生在登录后，走统一主链（带 CSRF），凭证仍走独立头。
+  v2ClaimGuestSession: (guestId, token, body = {}) => call('/api/v2/guest/claims', {
+    method: 'POST', headers: { 'X-Guest-Token': token }, json: { guest_id: guestId, ...body },
+  }),
+  v2GetGuestMigration: migrationId => call(`/api/v2/guest/migrations/${encodeURIComponent(migrationId)}`),
+  v2RunGuestCleanup: (body = {}) => call('/api/v2/guest/cleanup', { method: 'POST', json: body }),
+  v2GuestContract: () => call('/api/v2/guest/contract'),
 };

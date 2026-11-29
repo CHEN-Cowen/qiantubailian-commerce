@@ -158,6 +158,34 @@ export const ASSET_ERROR_CATALOG = Object.freeze({
   AI_REFERENCE_NOT_FACT: Object.freeze({ status: 422, action: 'AI 内容引用仍为 AI 内容，不能升级为商品事实依据', retryable: false }),
 });
 
+/**
+ * W06：游客会话、注册认领迁移与清理互斥的业务错误码。
+ * 与 R10 十三码及 W02/W03/W04/W05 扩展码分表登记，保持 R10 注册表键集合稳定。
+ * 特别注意：`GUEST_CREDENTIAL_REQUIRED` / `GUEST_CREDENTIAL_INVALID` 用于落实
+ * R01「ID 本身不能作为访问凭证、缓存丢失不得靠文件名/邮箱猜测认领」。
+ */
+export const GUEST_ERROR_CATALOG = Object.freeze({
+  GUEST_LIMITS_INVALID: Object.freeze({ status: 422, action: '游客保留期与限额必须由服务端注入正整数配置（V04 未冻结）', retryable: false }),
+  GUEST_DEMO_SEPARATION: Object.freeze({ status: 403, action: '演示样例与真实体验必须分开，演示入口不创建真实游客会话', retryable: false }),
+  GUEST_SESSION_NOT_FOUND: Object.freeze({ status: 404, action: '游客会话不存在或已清理，请重新创建会话', retryable: false }),
+  GUEST_CREDENTIAL_REQUIRED: Object.freeze({ status: 401, action: '必须提供会话恢复凭证；会话 ID 本身不是访问凭证', retryable: false }),
+  GUEST_CREDENTIAL_INVALID: Object.freeze({ status: 401, action: '恢复凭证不正确，不能靠文件名或邮箱猜测认领', retryable: false }),
+  GUEST_SESSION_EXPIRED: Object.freeze({ status: 409, action: '游客会话已过期，已停止新生产并进入清理待办', retryable: false }),
+  GUEST_SESSION_PURGED: Object.freeze({ status: 409, action: '游客会话已清理，临时数据不可恢复', retryable: false }),
+  GUEST_SESSION_LOCKED: Object.freeze({ status: 409, action: '会话已被迁移任务锁定，请等待迁移完成或续跑', retryable: true }),
+  GUEST_ALREADY_CLAIMED: Object.freeze({ status: 409, action: '一个游客会话只能被一个账户认领', retryable: false }),
+  GUEST_ITEM_KIND_INVALID: Object.freeze({ status: 422, action: '临时条目类型只能是商品/素材/任务/结果/事实', retryable: true }),
+  GUEST_ITEM_LIMIT_REACHED: Object.freeze({ status: 429, action: '已达到游客临时条目上限（V04 待冻结配置）', retryable: false }),
+  GUEST_CALL_LIMIT_REACHED: Object.freeze({ status: 429, action: '已达到游客调用限额（V04 待冻结配置）', retryable: false }),
+  GUEST_FILE_HASH_MISMATCH: Object.freeze({ status: 409, action: '文件哈希不一致或格式非法，迁移已暂停且不删除源', retryable: false }),
+  GUEST_IDENTITY_REQUIRED: Object.freeze({ status: 401, action: '注册/登录后才能认领游客会话', retryable: false }),
+  GUEST_WORKSPACE_FORBIDDEN: Object.freeze({ status: 403, action: '迁移目标只能是个人空间或经确认的店铺空间', retryable: false }),
+  GUEST_SHOP_TRANSFER_REQUIRES_CONFIRM: Object.freeze({ status: 422, action: 'A03：转店铺需有权限并明确选择后复制新建关系，默认迁移到个人空间', retryable: true }),
+  GUEST_MIGRATION_NOT_FOUND: Object.freeze({ status: 404, action: '迁移任务不存在，请重新发起认领', retryable: false }),
+  GUEST_MIGRATION_INVALID_STATE: Object.freeze({ status: 409, action: '迁移任务当前状态不允许该操作', retryable: false }),
+  GUEST_MIGRATION_AWAITING_TASKS: Object.freeze({ status: 409, action: '存在运行中的游客任务，迁移暂缓；待任务终态后自动续跑', retryable: true }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -171,6 +199,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(CATALOG_ERROR_CATALOG, code)) return CATALOG_ERROR_CATALOG[code];
   if (Object.hasOwn(LEDGER_ERROR_CATALOG, code)) return LEDGER_ERROR_CATALOG[code];
   if (Object.hasOwn(ASSET_ERROR_CATALOG, code)) return ASSET_ERROR_CATALOG[code];
+  if (Object.hasOwn(GUEST_ERROR_CATALOG, code)) return GUEST_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

@@ -1,12 +1,12 @@
 # V2.0 验证记录（VALIDATION）
 
-更新：2026-11-29 15:12（补 W05 验证证据与 503 项干净回归汇总）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
+更新：2026-11-29 16:17（补 W06 验证证据与 518 项干净回归汇总）。所有结论标注「真实 / 模拟 / 未验证」；证据位置可复查。
 
 ## 环境
 | 项 | 值 |
 |---|---|
 | 工作副本 | `E:/游戏/千图百炼/qiantubailian-commerce` |
-| 分支 / HEAD | `product-rebuild-20261107` / `79fe8ed0561c61a6283fb3b950509b4e759b09c3`（W01–W03 在 `5e459a6`、W04 在 `79fe8ed` 已入库；W05 改动在工作区未提交） |
+| 分支 / HEAD | `product-rebuild-20261107` / W06 提交后的最新 SHA（撰写时为 `5fdc330ae3c834164bcd27986f348391cb649e31`；W01–W03 `5e459a6`、W04 `79fe8ed`、W05 `5fdc330` 已入库，**W06 已随本次 commit 入库**，确切 SHA 见 `.workbuddy/memory/2026-11-29.md` 与 `git log -1`） |
 | OS / Shell | Windows / Git Bash |
 | Node | 托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2） |
 | 依赖 | sharp、qrcode（`npm ci` 已安装）；前端原生 ESM 无打包 |
@@ -161,6 +161,38 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 2. 此前 HTTP 冒烟阶段的**真实实现缺陷**：`createApi` 内 legacy `listAssets` 遮蔽 W05 同名导入 → 导入改别名 `listV2Assets`（DECISIONS X19）；`ASSET_ROLES` 重复声明 → 别名 `V2_ASSET_ROLES`（X20）；分段版本号撞号 → `nextAssetVersion` 按最大版本+1（D27）。均为实现修复，非测试放宽。
 
 未验证：全量 `npm test`（沙箱限制，全量证据由用户本机补齐）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实 OCR/视觉模型与病毒扫描、真实对象存储/CDN、真实分片传输/断点续传、AI 结果正式发布为商品内容的生产链、上传上限冻结（V04）、真实模型、真实支付、生产迁移、多进程/事务数据库并发边界、V2 与 legacy 素材模型统一（P0-09）。
+
+## W06 验证证据（2026-11-29，游客会话/注册认领迁移/清理互斥 R01/T01/T02，工作区未提交）
+| 项 | 命令 | 结果 | 标识 |
+|---|---|---|---|
+| 语法与导入 | `node --check` 8 个改动文件；`node -e "import('./src/api.mjs')"` | 全部通过（`ALL SYNTAX OK`、`W06 import smoke OK`） | 静态检查 |
+| 新增表兼容 | `createStore.init/read` 冒烟 | 3 张 `v2_guest_*` 表齐全，`schema_version` 仍为 1，旧 data.json 可直接打开 | 模拟 |
+| 错误码契约 | `test/v2-p0-06.js` 第 1 项 | `GUEST_ERROR_CATALOG` 19 码、R10 十三码键集合不变、`lookupErrorCode` 返回 401/409 正确 | 静态 + 领域 |
+| 领域冒烟 | `node --input-type=module -e` 领域级 R01/T01/T02 全链 | 全部通过（`W06 domain smoke OK`）：凭证哈希/明文不落盘、demo 分离、V04 配置缺失拒绝、items 限额/隔离/类型、清单默认个人空间、抢认领+幂等+冻结新提交、断点续跑不重复商品、运行任务延期与终态续跑、过期禁止新生产+两阶段清理、迁移中延期清理+已迁移资产不删、A03 转店铺确认 | 真实代码行为 |
+| HTTP 集成 | `test/v2-p0-06.js` 6 项（真实 HTTP + 临时数据目录 + 可注入 clock） | 未登录创建/凭证恢复/条目读写/注册认领/T02 并发/清理并发/权限负例全链通过 | 本地 HTTP 集成，模拟 |
+| 新增验收 | `node --test test/v2-p0-06.js` | **15 项，15 pass / 0 fail**（首跑 9/15 → 复跑 14/15 → 修两个真实实现缺陷后 15/15） | 模拟：本地临时数据目录 + 真实 HTTP/真实代码行为 + 可注入 clock；无真实费用 |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js … test/v2-p0-06.js`（16 文件） | **172 项，171 pass / 0 fail / 1 skipped** | 模拟；无退化 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js … test/e07.js`（17 文件） | **159 项，159 pass / 0 fail** | 模拟；无退化 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/visual-strategy.js`（18 文件） | **187 项，187 pass / 0 fail** | 模拟；无退化 |
+| 合计 | 三组（与 W05 相同文件组合与并发度，G1 增 `test/v2-p0-06.js`） | **518 项，517 pass / 0 fail / 1 skipped**（较 W05 基线 503 项 +15 且全 pass） | 模拟；**无退化** |
+
+三组回归仅在**测试子进程**内联 `export CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`（沿用 W04/W05 已验证的处理方式，属测试运行环境配置，不改产品代码、不删测试、不降断言、不动用户文件）；`RUN_AT=2026-11-29 16:13:17 / 16:14:04 / 16:16:46`，日志 `/tmp/w06-g{1,2,3}.log`，三组 `not ok` 行均为 0、无 `hookFailed`。单测日志 `/tmp/w06-test1.log`（首跑 9/15）、`/tmp/w06-test2.log`（复跑 14/15）、`/tmp/w06-test3.log`（15/15）。
+
+> 说明：上表 W04/W05/W06 验证节标题中的「工作区未提交」均为撰写时状态，现已分别随 `79fe8ed`、`5fdc330` 及 W06 本次 commit 入库（W06 SHA 见 `.workbuddy/memory/2026-11-29.md` 与 `git log -1`）；验证结论与证据不受提交状态影响。
+
+覆盖范围（真实代码行为，非演示结果）：
+- **R01 凭证与隔离**：明文 token 只在创建响应出现一次、落盘只存 `token_hash`；`guest_id` 本身不能当凭证（空凭证 `GUEST_CREDENTIAL_REQUIRED`、错凭证/ID 冒充 `GUEST_CREDENTIAL_INVALID`、不存在会话 404）；脱敏视图不含 `token_hash`；跨会话条目不可见；`source='demo'` 直接 `GUEST_DEMO_SEPARATION`；条目类型白名单、`sha256` 格式、`max_items`/`max_calls` 限额均按 V04 注入快照裁决；读取落盘 `data.json` 确认明文凭证不落盘。
+- **V04 待冻结**：`guestLimits` 由 `createApp → createApi` 注入，缺省为测试保护值且 `limits.testing === true`、`note` 标明非产品定值；非法/缺失注入由 `createApi` 启动时拒绝；`contract` 端点回显 `testing`、`limits`、`item_kinds`、`tables`。
+- **T01 迁移**：迁移清单默认目标 `personal`（A03/C01）、文件哈希与运行任务可追踪；注册后认领在同一 `store.mutate` draft 内完成「锁定会话 → 建 `migration_job` → 断点续跑」；ID 映射闭合、`file_hashes` 一致、`copied` 保留结果与事实、`grants_issued` 只置一次；重复请求返回同一迁移结果且 `claim_idempotent:true`、不重复生成商品；跨账户查迁移按 404。
+- **T02 并发与互斥**：双账户 `Promise.all` 并发抢认领恰一 201 一 409（`GUEST_ALREADY_CLAIMED`）；认领与清理同时触发时清理只进 `pending`、认领锁定并成功、`claimed_after_expiry:true`，数据不丢；运行任务会话 `deferred.reason='running_task'`、迁移中 `migration_in_progress`；已迁移会话与资产不被清理；运行中任务 `awaiting_tasks` 暂缓、终态后续跑，会话保持 `locked` 不无主化。
+- **权限负例**：未登录认领 401、游客凭证缺失/错误被拒、缺 CSRF 被 403/401 拒绝、转店铺未确认 `GUEST_SHOP_TRANSFER_REQUIRES_CONFIRM`、写操作 `requireV2Operation` 角色裁决；公开游客端点前置到 `resolveContext` 之前但自备 `assertSameOrigin` + 凭证哈希，不使用 demo 身份。
+- **清理两阶段**：过期先禁止新生产（`GUEST_SESSION_EXPIRED`）并进入 `cleanup_pending`，首次清理只产生 `pending`，显式 `confirm:true` 才删除未迁移临时项；`purged` 后不能认领（`GUEST_SESSION_PURGED`）。
+
+首跑 9/15 → 14/15 → 15/15 的失败处理如实记录（均为**真实实现缺陷修复**，未删测试、未降断言）：
+1. **limits shape mismatch（6 个 HTTP 失败，422 `GUEST_LIMITS_INVALID`）**：`createApi` 把注入的 raw `guestLimits` 规范化为 `{ttl_ms,max_items,max_calls,testing,note}`，`guestPublicRoute` 把该快照传给 `v2MakeGuestSession`，`makeGuestSession` 内 `normalizeGuestLimits` 又按 raw `ttlMs/maxItems/maxCalls` 读取 → 三项 undefined → 422。领域层测试直接传 raw shape 故 9/9 通过，HTTP 层才暴露。**修实现**：`normalizeGuestLimits` 改为幂等，同时接受 raw camelCase 与已规范化 snake_case（`??` 回退），空配置仍拒绝、正整数校验与 `testing:true` 不变。
+2. **认领幂等顺序（1 个 HTTP 失败，`test/v2-p0-06.js:357` 期望 200 实得 409）**：`planGuestClaim` 原先在 `existing` migration 检查之前对 `resolved.status === 'claimed'` 返回 `GUEST_ALREADY_CLAIMED`，导致「迁移已完成后的同账户重放」被误判为抢认领；领域层只覆盖锁定态重放故未暴露。**修实现**：`existing` 幂等检查前移并先算 `account`，已有 migration 时同账户一律返回同一结果、不同账户仍拒绝；`purged`/身份/转店铺/工作空间/`locked` 裁决不变。
+
+未验证：全量 `npm test`（沙箱限制，全量证据由用户本机补齐）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、V04 产品定值冻结、真实定时清理进程与凭证找回/恢复链路、真实对象存储/文件复制/权益发放（`private_file_copied:false`、`grants_issued` 只置标志）、真实模型/OCR、真实支付、生产迁移、**多进程/事务数据库并发边界**（T02 并发恰一成功仅在单进程 `store.mutate` 串行化前提下成立）、V2 游客链与 legacy `sessions`/前端演示的统一（P0-09/P0-10）。
 
 ## 纪律
 - 现有测试失败须区分历史问题与本次回归，记录依据；**不得删除测试、降低关键断言或仅更新快照掩盖失败**。

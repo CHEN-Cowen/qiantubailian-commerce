@@ -1,12 +1,12 @@
 # V2.0 迁移与兼容（MIGRATION）
 
-更新：2026-11-29 15:12（含 W05 增量兼容）。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
+更新：2026-11-29 16:17（含 W06 增量兼容）。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
 依据：`../../../outputs/千图百炼V2.0-产品与开发规格/03-技术架构与数据迁移设计.md` 第 7 节；用户第五节第 14 条、第八节安全与迁移。
 
 ## 当前数据状态（F03 盘点）
-- `runtime/data.json`：`schema_version: 1`，47 个表键全部为空对象（`{}`），**本地无存量商品/作品/订单/余额/文件记录**。
+- `runtime/data.json`：`schema_version: 1`，F03 盘点时 47 个表键全部为空对象（`{}`），**本地无存量商品/作品/订单/余额/文件记录**。随 V2 增量 W02–W06 新增 23 张表（`src/store.mjs` 当前 `TABLES` 共 71 张），均由 `normalize()` 缺表补齐、**不 bump `schema_version`**，旧 data.json 可直接打开。
 - `runtime/blobs/`、`runtime/demo-data/`、`runtime/ai-refs/` 等目录存在；`runtime/` 已被 `.gitignore` 排除，不入 git。
-- 缺 `visual_profiles` 键，`src/store.mjs:71-83` 的 `normalize()` 会按空表补齐，不 bump schema_version。
+- 缺 `visual_profiles` 键时，`src/store.mjs` 的 `normalize()` 会按空表补齐，不 bump schema_version。
 - 结论：**本地无真实存量样本**；迁移演练只能使用构造的 legacy 夹具，必须标注为模拟。生产迁移的数据盘点、备份、切换与回滚均需独立授权（B04）。
 
 ## 映射原则（不补造历史事实）
@@ -57,7 +57,15 @@
 | AI 内容与事实依据隔离 | `v2_ai_references` 独立登记，固定 `ai_origin=ai_generated`/`fact_trust=not_fact`；不得写入 `product_fact` 素材或升级事实可信度，也不写 legacy 事实版本链 | W05 决策 D28、T08 三类拒绝测试 |
 | 统一映射未执行 | V2 素材链与 legacy `assets`/`image_dependencies` **两套语义并存**，不互写、不迁移；跨模型统一映射与历史来源判定（原始来源未知标 unknown）仍属 P0-09，需先决定存量归属 V06 | REQUIREMENTS-MATRIX W05 节、BLOCKERS W05-R1 |
 
-**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 P0-09 / W06 与发布前条件）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、以及 V2 双单位账本与 legacy 单单位余额的兑换映射，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换）。
+## W06 已落地的增量兼容（代码级，非生产迁移）
+| 变更 | 兼容处理 | 证据 |
+|---|---|---|
+| 新增 3 张表 `v2_guest_sessions`/`v2_guest_items`/`v2_guest_migrations` | `src/store.mjs` TABLES/EMPTY_DATA 增加；`normalize()` 对旧数据缺表按空表补齐，**不 bump schema_version**（冒烟验证 3 表齐全、schema_version 仍为 1），旧 data.json 可直接打开 | `test/v2-p0-06.js`、`createStore.init/read` 冒烟 |
+| **游客会话独立表，不塞进 `sessions`** | `pruneAuthState` 会在 register 前清理 `sessions`；游客会话若混入会在认领前被误删，故单独建表。V2 端点**不改写 legacy `accounts`/`tenants`/`sessions`/注册主流程**，注册仍按 W02 语义新建 account/tenant/owner | W06 决策 D31；`test/v2-p0-06.js` HTTP/T01 注册→认领全链 |
+| 会话内认领迁移 vs 生产数据迁移划界 | `applyMigration` 是**同一游客会话内**的临时资产归属迁移：只产出 `id_map`/`copied`/`file_hashes` 与 `grants_issued` 标志，`private_file_copied:false`，不搬移 blob 地址、不写 legacy 商品/素材/账本表、不回填历史事实。清理只删未 `migrated_item_id` 的临时项，已迁移资产与迁移记录保留。**不等同于 P0-09 的跨模型/跨系统生产数据迁移，也不等同于 T17 迁移重跑** | W06 决策 D33/D35；`test/v2-p0-06.js` T01/T02 |
+| 统一映射未执行 | V2 游客语义与 legacy `sessions`/`frontend/home.js` 四步演示**两套并存**，不互写、不迁移；`frontend/home.js` 仍为纯内存 + sessionStorage 意图，未接入真实游客会话。跨模型统一与真实体验贯通属 P0-09/P0-10 | REQUIREMENTS-MATRIX W06 节、BLOCKERS W06-R1 |
+
+**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 **P0-09** 与发布前条件；W06 只实现游客会话内的临时资产认领，不是生产数据迁移）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、V2 双单位账本与 legacy 单单位余额的兑换映射、V2 游客链与 legacy 会话/前端演示的统一，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换）。
 
 ## 执行顺序（03 文档 7.2）
 1. 只读盘点运行路径、数据/文件数量、哈希、租户、余额、订单状态、运行任务与配置 → 保留源备份与清单。

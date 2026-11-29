@@ -91,6 +91,8 @@ export function createApp({
   emailRecoveryConfigured = false,
   // V2-W02：店铺邀请有效期（测试可注入短 TTL 验证过期；默认 7 天）
   invitationTtlMs,
+  // V2-W06：游客保留期/上传与调用限额（V04 待冻结，测试可注入短 TTL 验证过期与清理）
+  guestLimits,
 } = {}) {
   if (!LOOPBACK_HOSTS.includes(host) && !PUBLIC_HOSTS.includes(host)) {
     throw new Error('HOST 必须为 loopback 地址或显式 0.0.0.0');
@@ -106,6 +108,7 @@ export function createApp({
     provider, ocr, visualReviewer, revisionPlanner, providerOptions, paymentProvider: paymentProvider ?? createPaymentProviderFromEnv().provider,
     demoMode, sessionTtlMs, secureCookies, emailRecoveryConfigured,
     ...(invitationTtlMs === undefined ? {} : { invitationTtlMs }),
+    ...(guestLimits === undefined ? {} : { guestLimits }),
   });
   const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 10_000, keepAliveTimeout: 1_000 }, (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

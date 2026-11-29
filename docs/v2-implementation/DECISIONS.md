@@ -1,6 +1,6 @@
 # V2.0 决策登记（DECISIONS）
 
-更新：2026-11-29 15:12（含 W05 决策 D25–D30、X18–X21）。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
+更新：2026-11-29 16:17（含 W06 决策 D31–D36、X22–X24）。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
 优先级（用户 2026-11-29 指令 + 01 文档第 2 节）：当前用户明确指令 > 已确认决策 C > 已评审业务规则 > 暂定设计 A；待验证 V 必须有证据，不得改写为已确认。
 
 ## 本轮授权与流程决策
@@ -78,5 +78,21 @@
 | X20 | `source-assets.mjs` 导出 `ASSET_ROLES` 与 `src/domain.mjs` 已导入的 `ASSET_ROLES` 同名 | `node --check` 报 `Identifier 'ASSET_ROLES' has already been declared` | W05 常量加别名 `ASSET_ROLES as V2_ASSET_ROLES`，contract 响应同步改用别名 |
 | X21 | 分段上传 complete 路由 `/api/v2/assets/:assetId/versions/:versionId/complete` 中 `parts` 为 `[assetId,'versions',versionId,'complete']` | 初版条件写 `parts[2] === 'versions'` 恒不成立，端点落到末尾 404，正式测试 subtest 12 失败（13/14） | 修为 `parts[1] === 'versions'`、`versionId` 取 `parts[2]`；复跑 14/14。真实实现缺陷修复，未删测试、未降断言 |
 
+## W06 决策登记（2026-11-29，游客会话/注册认领迁移/清理互斥 R01/T01/T02）
+| ID | 决策 | 依据 | 状态 |
+|---|---|---|---|
+| D31 | 采用**独立 V2 模块 + 3 张独立新表**：新建 `src/v2/guest-session.mjs` 与 `v2_guest_sessions`/`v2_guest_items`/`v2_guest_migrations`，**不改写** legacy `sessions`/`accounts`/注册主流程。理由：`pruneAuthState` 会在 register 前清理 `sessions`，游客会话塞进去会在认领前被误删；直接改注册流程会破坏 W02 身份回归。影响：V2 游客链与 legacy 会话/前端演示**两套并存**，R01 只记部分完成 | 02-PRD R01 + 04 文档 P0-06/T01/T02 + D16/X10 | 已定，限制如实登记 |
+| D32 | **身份使用不可猜测凭证**：明文 token 只在创建响应返回一次，落盘只存 `token_hash`；所有恢复/读写/认领必须同时给 `guest_id` + 明文 token 做 SHA-256 比对，ID 本身不是访问凭证；`presentGuestSession` 脱敏不返回 `token_hash`。**V04 未冻结**：保留期/上传/调用限额/恢复手段一律由宿主 `createApp → createApi` 注入 `guestLimits`，`normalizeGuestLimits` 校验正整数并标 `testing:true` + 待冻结说明，不硬编码产品定值；缺省值仅为测试保护值。`source='demo'` 直接拒绝，演示样例与真实体验分开 | R01 + 01 文档 C01/V04/A03 + 用户第五节 | 已定，`test/v2-p0-06.js` 15/15 |
+| D33 | **认领迁移同事务、可续跑、不重复发权益**：`planGuestClaim` 服务端锁定会话并建立 `migration_job`，与 `applyMigration` 放在**同一个 `store.mutate` draft**（读状态→裁决→写→标记无 TOCTOU）；`applyMigration` 按 `id_map` 逐项断点续跑、核对 `sha256`、只产出 ID 映射与目标侧元数据（`private_file_copied:false`，不跨租户共用私有文件地址）、`grants_issued` 只置一次；运行中任务 `awaiting_tasks` 暂缓、终态后续跑，会话保持 `locked` 不把任务转入无归属状态。**A03/C01**：默认目标个人空间，转店铺须显式 `shopTransferConfirmed`，只复制新建关系不默认合并到当前店铺 | R01/T01/T02 + 01 文档 C01/A03 + 03 文档 7.1 | 已定 |
+| D34 | **幂等优先于状态拒绝**：已有 `migration_job` 时，同账户重复请求一律返回同一迁移结果（即使会话已 `claimed`/`locked`），不同账户才 `GUEST_ALREADY_CLAIMED`；「一个会话只能被一个账户认领」与「重复请求返回同一结果、不重复发权益」同时成立。过期但尚未物理清理的会话仍可认领（`claimed_after_expiry`），因为 R01 禁止的是**新生产**而非注册保存；已 `purged` 则拒绝 | R01/T02 + 04 文档验收矩阵 | 已定；修了初版 `claimed` 判断前置导致重放 409 的缺陷 |
+| D35 | **清理两阶段 + 互斥**：过期首次清理只产生 `pending` 待办、不物理删除，显式 `confirm:true` 才删除**未迁移**的临时项；正在迁移/有运行任务/会话锁定时 `deferred` 延期；已成功迁移的资产与迁移记录不随 guest 清理删除；只删 `migrated_item_id` 为空的源项。两阶段保证「清理与认领同时触发」时认领能先锁定会话并使清理延期、不丢资产 | R01 + 04 文档 P0-06 | 已定 |
+| D36 | **端点纪律与契约扩展**：游客未登录公开端点前置到 `resolveContext` 之前，但自备 `assertSameOrigin` + 凭证哈希校验、不使用 demo 身份、不复制支付回调式鉴权旁路；登录后的认领/迁移查询/清理走统一主链 + `requireSession` + `requireV2Operation`。`GUEST_ERROR_CATALOG` 19 码分表接入 `lookupErrorCode`，**R10 十三码键集合不变**；`store.mjs` 3 表 `normalize()` 缺表补齐、**不 bump schema_version**；新增 `test/v2-p0-06.js` 登记 `package.json` | W02/W03/W04/W05 契约 + D14/D23/D29 | 已定 |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X22 | V04 未冻结 vs 需要可运行的保留期/限额；且 `createApi` 启动时已把 raw `guestLimits` 规范化为快照，`guestPublicRoute` 又把快照传给 `makeGuestSession` | `normalizeGuestLimits` 二次规范化只认 raw shape → 三项 undefined → 首跑 6 个 HTTP 测试 422 `GUEST_LIMITS_INVALID` | 配置一律宿主注入并标 `testing:true`，缺省仅测试保护值、不冒充产品定值；`normalizeGuestLimits` 改为**幂等**（同时接受 raw camelCase 与规范化 snake_case），空配置仍拒绝。真实实现缺陷修复，非测试放宽 |
+| X23 | 「一个会话只能被一个账户认领」vs「重复请求返回同一迁移结果」 | 初版 `claimed` 判断在 `existing` 检查之前，迁移完成后的同账户重放被误判为抢认领（409），复跑 14/15 暴露 | `existing` 幂等检查前移并先算 `account`：同账户一律幂等返回、不同账户仍 `GUEST_ALREADY_CLAIMED`。真实实现缺陷修复，未删测试、未降断言 |
+| X24 | 「游客会话需过期清理」vs「清理与认领并发不丢失」/「运行中任务不得无主化」 | 单阶段立即物理删除会在认领与清理并发时丢资产 | 两阶段清理（先 `pending` 待办、`confirm:true` 才删未迁移项）+ `deferred` 延期 + 认领锁定会话；运行任务保持 `locked` 归属原会话 |
+
 ## 待冻结（不自行改写为已确认）
-A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/限额与店铺席位上限（W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。
+A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/上传与调用限额/安全恢复机制与店铺席位上限（**W06 已提供 `guestLimits` 注入入口：`ttlMs/maxItems/maxCalls`，缺省测试保护值并标 `testing:true`；仍未冻结产品定值，无真实定时清理与凭证恢复链路**；W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。
