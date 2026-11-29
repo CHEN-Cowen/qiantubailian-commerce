@@ -1,6 +1,6 @@
 # V2.0 决策登记（DECISIONS）
 
-更新：2026-11-29 12:05。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
+更新：2026-11-29 14:22（含 W04 决策 D19–D24、X13–X17）。只登记本轮新增决策、依据、暂定假设与冲突处理；不复制 PRD 全文。
 优先级（用户 2026-11-29 指令 + 01 文档第 2 节）：当前用户明确指令 > 已确认决策 C > 已评审业务规则 > 暂定设计 A；待验证 V 必须有证据，不得改写为已确认。
 
 ## 本轮授权与流程决策
@@ -42,6 +42,24 @@
 | X10 | 03 文档按单套 `spu_versions/sku_versions/change_orders/product_context_snapshots` 设计，现有代码却是 `truth_versions/sku_profiles/change_orders(E03)` 两条并行链 + E03 八态变更单 | 直接按文档重命名/合并会改写历史任务依据与已验证回归 | W03 建独立 V2 表与端点（D16），legacy 保留只读；T05 用「发布前后 legacy 六张表记录数不变 + 旧快照逐字段不变」证明依据未受影响。**统一映射未执行，列为 P0-09 迁移与待决定项，不宣称已统一** |
 | X11 | E03 `change_orders` 已占用表名且状态机为 8 态（创建即 confirmed），与 R04 四态同名不同义 | 复用同名表会混淆历史变更单与新变更单，且状态语义冲突 | 新建 `change_orders_v2` 表与 `src/v2/change-order-v2.mjs`；在 REQUIREMENTS-MATRIX 明示两套并存，不改写 E03 及其 e03 回归 |
 | X12 | PRD R04 要求「事件异步处理」，但当前无 worker/outbox（W04 范围），且 `serializeProject` 不暴露 `sku_head_version` | 不能把「写了 pending 事件」冒充异步处理已实现 | W03 只落事件状态 + `settle` 端点，验证「不改变已发布事实 / 失败显示待恢复」；真实异步消费与重跑列为 W04/P0-07；`sku_head_version` 由 `/api/v2/catalog/projects/:id/state` 暴露，不改 `serializeProject`（避免破坏 ui-contract 断言） |
+
+## W04 决策登记（2026-11-29，账本分账与幂等）
+| ID | 决策 | 依据 | 状态 |
+|---|---|---|---|
+| D19 | 采用**独立 V2 模块 + 独立新表**：新建 `src/v2/ledger-v2.mjs`（双单位分账）、`src/v2/quote-v2.mjs`（报价绑定输入摘要）、`src/v2/task-v2.mjs`（七态 + outbox + 租约/fencing + reconcile），**不改写** `credits.mjs`/`pricing.mjs`/`plans.mjs`/`jobs.mjs`。理由：legacy 账本是单单位「张」、报价绑定的是 CommerceSpec 冻结快照、jobs 是另一套状态机（completed/needs_attention），语义不同；直接改写会破坏 r03/r08/r09/fixes、m05/m08 等已验证回归与历史任务依据（同 D16/X10）。影响：V2 分账/统一任务与 legacy 单单位账本/旧状态机**两套并存**，统一映射属 P0-09，R10/R11 只能记部分完成 | 04 文档 P0-04 + D16 + 盘点坑 1–5 | 已定，限制如实登记 |
+| D20 | 分账单位固定为 `creation_point`（创作点）与 `hd_download`（高清下载次数）两个独立批次账本；**点数与次数按各自整数单位**，人民币金额用整数分；`estimated_cost`/`actual_cost` 分开记录且**缺失记 `null` 不填零**；不移植任何 V1 演示价格或套餐含量为 V2 正式价格（D09/V03 未冻结），V2 报价费率为**内部演示确定性计算**并标注 `testing:true`，不声称可购买 | PRD R11 + 03 文档 3 节 + D09/C13 | 已定 |
+| D21 | 报价绑定**服务端重算的 `input_hash`**（规范化输入摘要：用途/交付清单/素材版本/内容版本/输出规格等）+ `rate_version` + `expires_at` + 单位分项额度；`input_hash` 不一致或过期一律 `QUOTE_EXPIRED`/`QUOTE_INPUT_MISMATCH` 拒绝提交，必须重新报价。提交幂等键 + 输入摘要指纹 + 预留 + outbox 全部在**同一个 `store.mutate`**（单进程 JSON 串行化即本环境事务边界，沿用 D06）；相同 key 重放返回同一 task 且不重复预留，同 key 不同输入 409 | 03 文档 4.1 + R11 + 用户第四节「同一事务」 | 已定，多进程事务边界未达生产要求登记 BLOCKERS |
+| D22 | 统一七态**复用 W01** `TASK_STATES/TASK_TRANSITIONS/CANCEL_FLAG/RECONCILE_FLAG`，不新增终态；`task.state` / 审核结论 / 账本状态**分别存储**各有权威来源；技术重试 `technical_attempt` 与业务修订 `business_round` **分别计数且各有上限**，互不重置；工作者领取用 `lease`（worker_id + 单调 `fencing_token` + expires_at），迟到写入按 token 比较拒绝（T11）；超时未知标 `reconcile_required` 保持状态、`PROVIDER_TIMEOUT_UNKNOWN`、**不盲重发**，按已配置超时策略释放用户预留并转有限人工对账，迟到结果隔离不自动追扣（T12） | R10 + 03 文档 4.2/4.3 + T11/T12 | 已定 |
+| D23 | `store.mjs` 新增 V2 表，`normalize()` 对旧数据缺表按空表补齐、**不 bump schema_version**；新增端点一律走 `resolveContext→assertSameOrigin→assertCsrf→requireAction`（`actionForRoute` case 'v2' 仍为 `project:read`），写裁决端点内 `requireV2Operation`；不复制任何前置鉴权旁路（X05/D13） | W02/W03 契约 + D14 | 已定 |
+| D24 | W04 只做**本地确定性规则 + 故障注入**验证（模拟 Provider/模拟额度、无真实费用）；「工作者崩溃恢复」用可注入 `clock` + 显式 lease/claim/complete/reconcile 动作模拟持久化状态机，**不启动真实异步 worker 进程**（与 W03 影响事件同口径，真实消费/重跑仍属后续 P0-07）；全量 `npm test` 未跑、浏览器走查未做、真实模型/支付/生产迁移未验证，一律如实标注 | 用户第五节 + BLOCKERS + D06 | 已定 |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X13 | legacy `credits.mjs` 单单位「张」账本 vs R11 要求创作点/高清次数双单位分账 | 直接给旧账本加 unit 字段会改写 4 张表全部历史条目与 FEFO 逻辑 | 新建 V2 双单位账本表与模块，legacy 保持只读不改；两套并存如实登记，统一属 P0-09 |
+| X14 | `jobs.mjs` 状态机（completed/limit_reached/needs_attention…）vs W01 七态（pending/running/awaiting_confirmation/succeeded/partial/failed/cancelled） | 混用会产生互相矛盾的终态 | V2 任务用 W01 七态 + 标记位；legacy 状态机不动；REQUIREMENTS-MATRIX 明示两套并存 |
+| X15 | `pricing.mjs` 报价绑定 CommerceSpec 冻结快照（spec_ref）vs R11 绑定输入摘要 input_hash | 复用 `quoteFromSpec` 会把「spec 版本」误当「输入摘要」，且是单单位 | 新建 `quote-v2.mjs`，`input_hash` 由服务端规范化重算；不与 legacy quotes 混用 |
+| X16 | 03 文档按事务数据库/多工作进程设计 vs 当前单进程 JSON `store.mutate` 串行 | 并发/多进程事务边界未达生产要求 | 用 `store.mutate` 作为本环境「同一事务」边界，T10 并发不超花由串行化保证；多进程 / 真实事务库风险登记 BLOCKERS，不宣称生产可用 |
+| X17 | W04 要求「工作者崩溃恢复」但本环境无真实异步 worker/队列消费进程 | 不能把「写了 pending 任务」冒充异步执行已实现 | 用持久化 lease + fencing token + 显式 claim/complete/reconcile 动作**验证状态与账本不变量**（崩溃、迟到写、接管、待核实）；真实 worker 与事件重跑仍属 P0-07（W03-R2），如实标注部分完成 |
 
 ## 待冻结（不自行改写为已确认）
 A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/限额与店铺席位上限（W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。

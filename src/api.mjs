@@ -28,6 +28,18 @@ import {
   planRestore, planArchive, presentChangeOrder,
 } from './v2/change-order-v2.mjs';
 import {
+  LEDGER_UNITS, LEDGER_UNIT_LABELS, appendV2Entry, v2BalanceOf, v2AllBalances, v2LedgerEntries,
+} from './v2/ledger-v2.mjs';
+import {
+  V2_RATE_VERSION, DEFAULT_QUOTE_TTL_MS, quoteFromInput, presentQuote,
+} from './v2/quote-v2.mjs';
+import {
+  submitTask, claimTask, heartbeatTask, completeItem, markTimeoutUnknown, releaseByPolicy,
+  recordLateResult, applyTechnicalRetry, applyBusinessRevision, cancelTask, recordReview,
+  getTask, listTasks, listAttempts, listOutboxEvents, publishOutboxEvent,
+  DEFAULT_LEASE_TTL_MS, DEFAULT_RECONCILE_RELEASE_MS,
+} from './v2/task-v2.mjs';
+import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
   normalizeEmail, parseCookies, pruneAuthState, recordAuthFailure, revokeSession, sessionCookie,
@@ -572,6 +584,11 @@ export function createApi({
     // 写权限由端点内 requireV2Operation 按三角色矩阵裁决，不复制前置旁路。
     if (resource === 'v2' && rest[1] === 'catalog') {
       return catalogRoute(ctx, req, rest, method, send);
+    }
+    // V2-W04：双单位分账账本、报价绑定输入摘要、统一七态任务与幂等。
+    // 与 W01/W02/W03 一样走统一主链；写裁决在端点内 requireV2Operation，不复制前置旁路。
+    if (resource === 'v2' && ['ledger', 'quotes', 'tasks', 'outbox'].includes(rest[1])) {
+      return v2BillingRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -7194,6 +7211,240 @@ export function createApi({
       return { id: event.id, kind: event.kind, status: event.status, settled_at: event.settled_at };
     });
     send(200, result);
+  }
+
+  // ==================== V2.0 W04：分账账本 / 报价绑定 / 统一任务 ====================
+  // 所有函数均为「函数声明」以确保在 304 行提前 return publish 之后仍可提升访问（W03 的 TDZ 坑）。
+  // 所有写操作包在单个 store.mutate 里；领域函数返回 {ok:false,code} 时立即 throw，
+  // mutate 抛错会丢弃整个 draft —— 这是「检查余额 + 预留 + 建任务 + outbox」原子的关键。
+
+  function v2Guard(result) {
+    if (result && result.ok) return result;
+    const { ok, code, ...details } = result ?? {};
+    throw v2Fail(code ?? 'TASK_STATE_INVALID', undefined,
+      Object.keys(details).length ? details : undefined);
+  }
+
+  function clampInt(value, min, max, fallback) {
+    return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
+  }
+
+  function v2IdempotencyKey(req) {
+    const raw = req.headers['idempotency-key'];
+    return typeof raw === 'string' ? raw.trim() : '';
+  }
+
+  async function v2BillingRoute(ctx, req, rest, method, send) {
+    // rest = ['v2', <section>, ...]；slice(1) 保留 section 前缀，
+    // 使 parts[0] 为 ledger/quotes/tasks/outbox，parts[1] 起为对象 id / 动作。
+    const parts = rest.slice(1);
+    const at = clock();
+    // --- 双单位账本 ---
+    if (parts[0] === 'ledger' && parts.length === 2 && parts[1] === 'balance') {
+      requireMethod(method, ['GET', 'HEAD']);
+      const result = await store.read(data => v2AllBalances(data, ctx.tenantId));
+      return send(200, { module: 'V2-W04', ...result });
+    }
+    if (parts[0] === 'ledger' && parts.length === 2 && parts[1] === 'entries') {
+      requireMethod(method, ['GET', 'HEAD']);
+      const unit = new URL(req.url, 'http://localhost').searchParams.get('unit');
+      const result = await store.read(data => v2LedgerEntries(data, ctx.tenantId, { unit: unit || null }));
+      v2Guard(result);
+      return send(200, { module: 'V2-W04', ...result });
+    }
+    if (parts[0] === 'ledger' && parts.length === 2 && parts[1] === 'grant') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      return v2GrantRoute(ctx, req, send, at);
+    }
+    // --- 报价（绑定 input_hash）---
+    if (parts[0] === 'quotes' && parts.length === 1) {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2CreateQuoteRoute(ctx, req, send, at);
+    }
+    if (parts[0] === 'quotes' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return v2GetQuoteRoute(ctx, parts[1], send, at);
+    }
+    // --- 统一任务 ---
+    if (parts[0] === 'tasks' && parts.length === 1) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      requireSession(ctx);
+      if (method === 'POST') {
+        await requireV2Operation(ctx, 'draft_and_produce');
+        return v2SubmitTaskRoute(ctx, req, send, at);
+      }
+      const result = await store.read(data => listTasks(data, ctx.tenantId));
+      return send(200, { module: 'V2-W04', ...result });
+    }
+    if (parts[0] === 'tasks' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const task = await store.read(data => getTask(data, ctx.tenantId, parts[1], at));
+      if (!task) throw v2Fail('TASK_NOT_FOUND');
+      return send(200, { module: 'V2-W04', task });
+    }
+    if (parts[0] === 'tasks' && parts.length === 3 && parts[2] === 'outbox') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => listOutboxEvents(data, ctx.tenantId, { taskId: parts[1] }));
+      return send(200, { module: 'V2-W04', ...result });
+    }
+    if (parts[0] === 'tasks' && parts.length === 3 && parts[2] === 'attempts') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => listAttempts(data, ctx.tenantId, { taskId: parts[1] }));
+      return send(200, { module: 'V2-W04', ...result });
+    }
+    if (parts[0] === 'tasks' && parts.length === 5 && parts[2] === 'items' && parts[4] === 'complete') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2CompleteItemRoute(ctx, req, parts[1], parts[3], send, at);
+    }
+    if (parts[0] === 'tasks' && parts.length === 3 && method === 'POST') {
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2TaskActionRoute(ctx, req, parts[1], parts[2], send, at);
+    }
+    // --- outbox 消费去重 ---
+    if (parts[0] === 'outbox' && parts.length === 3 && parts[2] === 'publish') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      return v2PublishOutboxRoute(ctx, req, parts[1], send, at);
+    }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  async function v2GrantRoute(ctx, req, send, at) {
+    const body = await readJson(req);
+    const unit = body?.unit;
+    const amount = body?.amount;
+    const opKey = typeof body?.operation_key === 'string' && body.operation_key.trim()
+      ? body.operation_key.trim() : `grant:${newId('op')}`;
+    const result = await store.mutate(data => v2Guard(appendV2Entry(data, {
+      type: 'grant', unit, amount, tenantId: ctx.tenantId,
+      uniqueOperationKey: `grant:api:${opKey}`,
+      memo: 'V2 双单位账本测试额度发放（内部演示，不代表真实权益或货币）',
+      actor: principalOf(ctx), at,
+      lot: { kind: 'testing_grant', expires_at: body?.expires_at ?? null, source_id: opKey },
+      cost: body?.cost ?? null,
+    })));
+    const balance = await store.read(data => v2BalanceOf(data, ctx.tenantId, unit));
+    send(result.applied ? 201 : 200, {
+      module: 'V2-W04', testing: true, entry: result.entry, applied: result.applied, balance,
+    });
+  }
+
+  async function v2CreateQuoteRoute(ctx, req, send, at) {
+    const body = await readJson(req);
+    const ttlMs = clampInt(body?.ttl_ms, 1000, DEFAULT_QUOTE_TTL_MS, DEFAULT_QUOTE_TTL_MS);
+    const result = quoteFromInput({ tenantId: ctx.tenantId, input: body?.input, ttlMs, at });
+    v2Guard(result);
+    const quote = result.quote;
+    await store.mutate(data => {
+      if (!data.v2_quotes) data.v2_quotes = {};
+      data.v2_quotes[quote.quote_id] = quote;
+    });
+    send(201, { module: 'V2-W04', rate_version: V2_RATE_VERSION, quote: presentQuote(quote, at) });
+  }
+
+  async function v2GetQuoteRoute(ctx, quoteId, send, at) {
+    const quote = await store.read(data => {
+      const row = data.v2_quotes?.[quoteId] ?? null;
+      return row && row.tenant_id === ctx.tenantId ? row : null;
+    });
+    if (!quote) throw v2Fail('QUOTE_NOT_FOUND');
+    send(200, { module: 'V2-W04', quote: presentQuote(quote, at) });
+  }
+
+  async function v2SubmitTaskRoute(ctx, req, send, at) {
+    const body = await readJson(req);
+    const idempotencyKey = v2IdempotencyKey(req);
+    const result = await store.mutate(data => {
+      const quote = data.v2_quotes?.[body?.quote_id] ?? null;
+      if (!quote || quote.tenant_id !== ctx.tenantId) throw v2Fail('QUOTE_NOT_FOUND');
+      return v2Guard(submitTask(data, {
+        tenantId: ctx.tenantId, quote, input: body?.input,
+        idempotencyKey, actorId: principalOf(ctx), at,
+      }));
+    });
+    send(result.applied ? 201 : 200, { module: 'V2-W04', ...result });
+  }
+
+  async function v2CompleteItemRoute(ctx, req, taskId, itemId, send, at) {
+    const body = await readJson(req);
+    const result = await store.mutate(data => v2Guard(completeItem(data, {
+      tenantId: ctx.tenantId, taskId, itemId,
+      workerId: body?.worker_id, fencingToken: body?.fencing_token,
+      outcome: body?.outcome, at, cost: body?.cost ?? null,
+    })));
+    send(200, { module: 'V2-W04', ...result });
+  }
+
+  async function v2TaskActionRoute(ctx, req, taskId, action, send, at) {
+    const body = await readJson(req);
+    const common = { tenantId: ctx.tenantId, taskId, at };
+    // 审核结论是独立权威来源：编辑人员只能提交审核（submit_review 不算允许），
+    // 故 review 动作在写事务前单独做一次更严格的 publish_and_adopt 异步裁决。
+    let reviewRole = null;
+    if (action === 'review') {
+      const decision = await requireV2Operation(ctx, 'publish_and_adopt');
+      reviewRole = decision.v2Role;
+    }
+    const result = await store.mutate(data => {
+      switch (action) {
+        case 'claim':
+          return v2Guard(claimTask(data, { ...common,
+            workerId: body?.worker_id,
+            leaseTtlMs: clampInt(body?.lease_ttl_ms, 1000, 600_000, DEFAULT_LEASE_TTL_MS) }));
+        case 'heartbeat':
+          return v2Guard(heartbeatTask(data, { ...common,
+            workerId: body?.worker_id, fencingToken: body?.fencing_token,
+            leaseTtlMs: clampInt(body?.lease_ttl_ms, 1000, 600_000, DEFAULT_LEASE_TTL_MS) }));
+        case 'timeout-unknown':
+          return v2Guard(markTimeoutUnknown(data, { ...common,
+            workerId: body?.worker_id, fencingToken: body?.fencing_token,
+            providerRequestId: body?.provider_request_id ?? null,
+            queryCapability: Boolean(body?.query_capability),
+            providerReceived: body?.provider_received !== false,
+            releasePolicyMs: clampInt(body?.release_policy_ms, 1000, 600_000, DEFAULT_RECONCILE_RELEASE_MS) }));
+        case 'release-by-policy':
+          return v2Guard(releaseByPolicy(data, { ...common,
+            actorId: principalOf(ctx), reason: body?.reason ?? 'provider_timeout_unknown' }));
+        case 'late-result':
+          return v2Guard(recordLateResult(data, { ...common,
+            workerId: body?.worker_id ?? null, fencingToken: body?.fencing_token ?? null,
+            providerRequestId: body?.provider_request_id ?? null, outcome: body?.outcome ?? 'succeeded' }));
+        case 'cancel':
+          return v2Guard(cancelTask(data, { ...common,
+            actorId: principalOf(ctx), reason: body?.reason ?? 'user_cancelled' }));
+        case 'technical-retry':
+          return v2Guard(applyTechnicalRetry(data, { ...common, workerId: body?.worker_id ?? null }));
+        case 'business-revision':
+          return v2Guard(applyBusinessRevision(data, { ...common, workerId: body?.worker_id ?? null }));
+        case 'review':
+          return v2Guard(recordReview(data, { ...common,
+            actorV2Role: reviewRole, conclusion: body?.conclusion,
+            reportRef: body?.report_ref ?? null, actorId: principalOf(ctx) }));
+        default:
+          throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+      }
+    });
+    send(200, { module: 'V2-W04', ...result });
+  }
+
+  async function v2PublishOutboxRoute(ctx, req, eventId, send, at) {
+    const body = await readJson(req);
+    const result = await store.mutate(data => v2Guard(publishOutboxEvent(data, {
+      tenantId: ctx.tenantId, eventId, consumerId: body?.consumer_id ?? 'worker', at,
+    })));
+    send(200, { module: 'V2-W04', ...result });
   }
 
   async function createRecipeRoute(ctx, req, send) {

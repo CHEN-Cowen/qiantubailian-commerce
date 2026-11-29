@@ -52,6 +52,12 @@ const TABLES = Object.freeze([
   // 与 legacy truth_versions/sku_profiles/change_orders 并存，不改写历史任务依据。
   'spu_versions', 'sku_overrides', 'sku_effective_snapshots',
   'change_orders_v2', 'published_versions', 'catalog_events',
+  // V2-W04：双单位分账账本（创作点/高清下载次数，各自独立批次、只追加台账、按任务预留）
+  'v2_ledger_accounts', 'v2_ledger_lots', 'v2_ledger_entries', 'v2_ledger_reservations',
+  // V2-W04：报价（绑定服务端重算的 input_hash + 费率版本 + 有效期）
+  'v2_quotes',
+  // V2-W04：统一七态任务、交付项、尝试记录、事务事件 outbox（与 legacy runs/events 并存）
+  'v2_tasks', 'v2_task_items', 'v2_task_attempts', 'v2_outbox_events',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -75,6 +81,9 @@ const EMPTY_DATA = () => ({
   invitations: {},
   spu_versions: {}, sku_overrides: {}, sku_effective_snapshots: {},
   change_orders_v2: {}, published_versions: {}, catalog_events: {},
+  v2_ledger_accounts: {}, v2_ledger_lots: {}, v2_ledger_entries: {}, v2_ledger_reservations: {},
+  v2_quotes: {},
+  v2_tasks: {}, v2_task_items: {}, v2_task_attempts: {}, v2_outbox_events: {},
 });
 
 function normalize(raw) {

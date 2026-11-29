@@ -1,6 +1,6 @@
 # V2.0 迁移与兼容（MIGRATION）
 
-更新：2026-11-29 12:05。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
+更新：2026-11-29 14:22（含 W04 增量兼容）。**本文件是方案与演练记录；未执行任何生产迁移，未改动生产数据。**
 依据：`../../../outputs/千图百炼V2.0-产品与开发规格/03-技术架构与数据迁移设计.md` 第 7 节；用户第五节第 14 条、第八节安全与迁移。
 
 ## 当前数据状态（F03 盘点）
@@ -40,7 +40,15 @@
 | `sku_head_version` 可见性 | 不改 legacy 序列化，改由 `/api/v2/catalog/projects/:id/state` 暴露 V2 head 与快照 | `test/v2-p0-03.js` state 断言 |
 | 商品档案初始化 | bootstrap 幂等；初始化发布版本的 `change_order_id=null`，**不伪造审批历史**；旧数据无 V2 档案时访问变更单返回 `CATALOG_NOT_BOOTSTRAPPED` | `test/v2-p0-03.js` bootstrap 与错误码断言 |
 
-**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 P0-09 / W06 与发布前条件）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射仍未执行**（需先决定存量归属 V06，再在演练中把 legacy 事实/SKU/变更单映射进新表并保留原始依据，禁止补造历史版本）。
+## W04 已落地的增量兼容（代码级，非生产迁移）
+| 变更 | 兼容处理 | 证据 |
+|---|---|---|
+| 新增 9 张表 `v2_ledger_accounts`/`v2_ledger_lots`/`v2_ledger_entries`/`v2_ledger_reservations`/`v2_quotes`/`v2_tasks`/`v2_task_items`/`v2_task_attempts`/`v2_outbox_events` | `src/store.mjs` TABLES/EMPTY_DATA 增加；`normalize()` 对旧数据缺表按空表补齐，**不 bump schema_version**（冒烟验证 9 表齐全、schema_version 仍为 1），旧 data.json 可直接打开 | `test/v2-p0-04.js`、`createStore.init/read` 冒烟 |
+| legacy 单单位账本保持只读 | 不改写 `credit_accounts`/`credit_lots`/`credit_entries`/`credit_reservations` 与 `src/credits.mjs`；V2 分账是独立新表，**旧「张」余额不自动兑换为创作点或高清次数**（兑换比率未冻结，禁止臆造） | `test/v2-p0-04.js`；r03/r08/r09/fixes 回归 |
+| legacy 报价/任务状态机保持只读 | 不改写 `src/pricing.mjs`（CommerceSpec 冻结快照报价）与 `src/jobs.mjs`（completed/needs_attention 状态机）；V2 报价绑定 `input_hash`、任务用 W01 七态，均为独立新表与模块 | W04 决策 D19/X14/X15 |
+| 统一映射未执行 | V2 双单位账本/七态任务与 legacy 单单位账本/旧状态机**两套语义并存**，不互写、不迁移；历史任务依据与已验证回归不受影响 | REQUIREMENTS-MATRIX W04 节如实标注 |
+
+**未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 P0-09 / W06 与发布前条件）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、以及 V2 双单位账本与 legacy 单单位余额的兑换映射，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换）。
 
 ## 执行顺序（03 文档 7.2）
 1. 只读盘点运行路径、数据/文件数量、哈希、租户、余额、订单状态、运行任务与配置 → 保留源备份与清单。

@@ -91,6 +91,47 @@ export const CATALOG_ERROR_CATALOG = Object.freeze({
   CATALOG_EVENT_SETTLED: Object.freeze({ status: 409, action: '该事件已结束，如需重跑请创建新的影响分析事件', retryable: false }),
 });
 
+/**
+ * W04：账本分账、报价绑定、统一任务与租约的业务错误码。
+ * 与 R10 十三码、W02 身份码、W03 catalog 码分表登记，保持 R10 注册表键集合稳定
+ * （W01 有断言）。INSUFFICIENT_CREDITS / QUOTE_EXPIRED / PROVIDER_TIMEOUT_UNKNOWN /
+ * REVISION_LIMIT 等直接复用 R10 已有码，不重复登记。
+ */
+export const LEDGER_ERROR_CATALOG = Object.freeze({
+  LEDGER_UNIT_INVALID: Object.freeze({ status: 422, action: '账本单位只能是创作点或高清下载次数', retryable: true }),
+  LEDGER_AMOUNT_INVALID: Object.freeze({ status: 422, action: '额度数量必须是正整数，请核对后重试', retryable: true }),
+  LEDGER_OPERATION_KEY_CONFLICT: Object.freeze({ status: 409, action: '该操作键已用于另一笔不同的账目，请更换操作键', retryable: false }),
+  LEDGER_RESERVE_EXHAUSTED: Object.freeze({ status: 409, action: '可结算或释放的预留不足，请查询任务账本状态', retryable: false }),
+  LEDGER_BALANCE_INCONSISTENT: Object.freeze({ status: 409, action: '账本账面不一致已中止写入，请联系支持并保留追踪号', retryable: false }),
+  QUOTE_NOT_FOUND: Object.freeze({ status: 404, action: '报价不存在或已失效，请重新计算费用', retryable: false }),
+  QUOTE_INPUT_INVALID: Object.freeze({ status: 422, action: '填写完整的任务输入（用途与交付清单）后再获取报价', retryable: true }),
+  QUOTE_INPUT_MISMATCH: Object.freeze({ status: 409, action: '输入已改变，旧报价不可提交，请重新报价', retryable: true }),
+  QUOTE_TTL_INVALID: Object.freeze({ status: 422, action: '报价有效期配置无效，请稍后重试', retryable: true }),
+  TASK_NOT_FOUND: Object.freeze({ status: 404, action: '任务不存在或已结束，请返回任务列表确认', retryable: false }),
+  TASK_ITEM_NOT_FOUND: Object.freeze({ status: 404, action: '交付项不存在，请查询任务详情', retryable: false }),
+  TASK_STATE_INVALID: Object.freeze({ status: 409, action: '当前任务状态不允许该操作，请按状态机流程操作', retryable: false }),
+  TASK_TERMINAL_IMMUTABLE: Object.freeze({ status: 409, action: '任务已处于终态不可修改；需要重试请新建任务并引用来源', retryable: false }),
+  TASK_IDEMPOTENCY_KEY_REQUIRED: Object.freeze({ status: 400, action: '提交任务必须提供 Idempotency-Key，避免重复提交重复扣费', retryable: true }),
+  TASK_IDEMPOTENCY_CONFLICT: Object.freeze({ status: 409, action: '该幂等键已用于另一份不同的请求，请更换后再提交', retryable: false }),
+  TASK_QUOTE_MISMATCH: Object.freeze({ status: 409, action: '任务绑定的报价或输入摘要与提交内容不一致，请重新报价', retryable: false }),
+  TASK_BUDGET_MISMATCH: Object.freeze({ status: 422, action: '任务预算必须覆盖报价最大消耗，请重新报价', retryable: false }),
+  LEASE_HELD: Object.freeze({ status: 409, action: '任务已被其他工作者领取且租约未到期，请稍后再试', retryable: true }),
+  LEASE_NOT_HELD: Object.freeze({ status: 409, action: '任务当前没有有效租约，请先领取任务', retryable: true }),
+  LEASE_OWNER_MISMATCH: Object.freeze({ status: 409, action: '工作者身份与当前租约不一致，请重新领取', retryable: false }),
+  FENCING_TOKEN_REJECTED: Object.freeze({ status: 409, action: '该写入来自已失效的工作者，已被拒绝；任务未重复结算或扣费', retryable: false }),
+  RECONCILE_REQUIRED: Object.freeze({ status: 409, action: '供应商调用结果未知正在核实，不会自动重发，请等待人工对账', retryable: false }),
+  RECONCILE_BLOCKED: Object.freeze({ status: 409, action: '任务处于待核实状态，不能自动认领、重发或改写结果', retryable: false }),
+  LATE_RESULT_ISOLATED: Object.freeze({ status: 409, action: '迟到的供应商结果已隔离存档，未改任务状态，也不会迟到追扣', retryable: false }),
+  TECHNICAL_RETRY_LIMIT: Object.freeze({ status: 409, action: '已达到技术重试上限，不再自动重试；可新建任务', retryable: false }),
+  BUSINESS_REVISION_LIMIT: Object.freeze({ status: 409, action: '已达到业务修订轮数上限，可新建续修任务并重新确认来源与预算', retryable: false }),
+  ATTEMPT_NOT_FOUND: Object.freeze({ status: 404, action: '调用尝试记录不存在，请查询任务详情', retryable: false }),
+  OUTBOX_EVENT_NOT_FOUND: Object.freeze({ status: 404, action: '事件不存在，请查询任务事件列表', retryable: false }),
+  OUTBOX_EVENT_SETTLED: Object.freeze({ status: 409, action: '该事件已发布，不可重复发布', retryable: false }),
+  REVIEW_CONCLUSION_INVALID: Object.freeze({ status: 422, action: '审核结论只能是待审核/通过/驳回，且通过需绑定输出与报告', retryable: true }),
+  REVIEW_FORBIDDEN: Object.freeze({ status: 403, action: '审核结论只能由店主或管理员裁决', retryable: false }),
+  COST_VALUE_INVALID: Object.freeze({ status: 422, action: '成本金额必须是非负整数分或留空（未知），不得填零冒充真实成本', retryable: true }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -102,6 +143,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(ERROR_CATALOG, code)) return ERROR_CATALOG[code];
   if (Object.hasOwn(IDENTITY_ERROR_CATALOG, code)) return IDENTITY_ERROR_CATALOG[code];
   if (Object.hasOwn(CATALOG_ERROR_CATALOG, code)) return CATALOG_ERROR_CATALOG[code];
+  if (Object.hasOwn(LEDGER_ERROR_CATALOG, code)) return LEDGER_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

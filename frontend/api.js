@@ -380,4 +380,29 @@ export const api = {
     { method: 'POST', json: { reason } }),
   v2SettleCatalogEvent: (eventId, body) => call(
     `/api/v2/catalog/events/${encodeURIComponent(eventId)}/settle`, { method: 'POST', json: body }),
+  // V2-W04：双单位分账账本、报价绑定输入摘要、统一七态任务与幂等。
+  v2LedgerBalance: () => call('/api/v2/ledger/balance'),
+  v2LedgerEntries: (unit = null) => call(
+    `/api/v2/ledger/entries${unit ? `?unit=${encodeURIComponent(unit)}` : ''}`),
+  /** 发放测试额度：仅店主/管理员账务权限；凭证与 CSRF 由 call 统一处理。 */
+  v2GrantCredits: body => call('/api/v2/ledger/grant', { method: 'POST', json: body }),
+  v2CreateQuote: body => call('/api/v2/quotes', { method: 'POST', json: body }),
+  v2GetQuote: quoteId => call(`/api/v2/quotes/${encodeURIComponent(quoteId)}`),
+  /** 提交任务必须带 Idempotency-Key；响应丢失后用同一 key 重放返回同一任务、不重复扣费。 */
+  v2SubmitTask: (body, idempotencyKey) => call('/api/v2/tasks', {
+    method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, json: body,
+  }),
+  v2ListTasks: () => call('/api/v2/tasks'),
+  v2GetTask: taskId => call(`/api/v2/tasks/${encodeURIComponent(taskId)}`),
+  v2TaskOutbox: taskId => call(`/api/v2/tasks/${encodeURIComponent(taskId)}/outbox`),
+  v2TaskAttempts: taskId => call(`/api/v2/tasks/${encodeURIComponent(taskId)}/attempts`),
+  /** 交付项独立结算：需带 worker_id 与 fencing_token；迟到旧 token 会被服务端拒绝。 */
+  v2CompleteTaskItem: (taskId, itemId, body) => call(
+    `/api/v2/tasks/${encodeURIComponent(taskId)}/items/${encodeURIComponent(itemId)}/complete`,
+    { method: 'POST', json: body }),
+  v2TaskAction: (taskId, action, body = {}) => call(
+    `/api/v2/tasks/${encodeURIComponent(taskId)}/${encodeURIComponent(action)}`,
+    { method: 'POST', json: body }),
+  v2PublishOutboxEvent: (eventId, body = {}) => call(
+    `/api/v2/outbox/${encodeURIComponent(eventId)}/publish`, { method: 'POST', json: body }),
 };

@@ -1,6 +1,6 @@
 # V2.0 需求实现映射（REQUIREMENTS-MATRIX）
 
-更新：2026-11-29 12:05。R 编号 → 实现位置 → 验收用例 → 结果。
+更新：2026-11-29 14:22（含 W04 后的状态更新节）。R 编号 → 实现位置 → 验收用例 → 结果。
 **判定纪律**：表名/接口/页面存在 ≠ 功能完成；须追踪真实调用链与持久化。状态：已实现且有验证证据 / 已有基础需扩展 / 尚未实现 / 外部条件阻塞 / 部分完成。
 
 规格链接：`../../../outputs/千图百炼V2.0-产品与开发规格/02-PRD-千图百炼V2.0.md`、`04-P0-P1-P2实施计划与验收矩阵.md`。
@@ -66,3 +66,16 @@
 | R10/R11 | 未变化：四套状态机、outbox/租约/fencing、订阅与创作点/高清分账仍未实现 | — | — | W04 范围 |
 
 说明：`/api/v2/catalog/*` 与 legacy `/api/projects/:id/truth-versions`、`/skus`、`/changes` 是**两套并存的商品语义**；W03 端点发布时完全不写 legacy 依据表（有 HTTP 证据），但「存在新表/新端点」不等于商品模型已统一，也不等于真实生产链已贯通。真实模型、真实支付、生产迁移、浏览器走查均未验证。
+
+## W04 后的状态更新（2026-11-29，本节优先于上方表格对应行）
+| 编号 | 更新后状态 | 新增实现位置 | 验收证据 | 结果 |
+|---|---|---|---|---|
+| R10 | **部分完成（W04 已建立统一七态任务 + 幂等/outbox/租约/fencing/reconcile_required 的 V2 实现）** | `src/v2/task-v2.mjs`（复用 W01 `TASK_STATES/TASK_TRANSITIONS/CANCEL_FLAG/RECONCILE_FLAG`）、`src/v2/error-contract.mjs` 新增 `LEDGER_ERROR_CATALOG`（32 码）、9 张 `v2_*` 表、`src/api.mjs` `/api/v2/{ledger,quotes,tasks,outbox}/*` | `test/v2-p0-04.js` 12/12（T10/T11/T12 + 领域 + 权限/隔离） | **T10/T11/T12 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；但四套状态机**并存**未统一、真实异步 worker 未做，`R10` 整体仍属部分完成 |
+| R11 | **部分完成（W04 建立创作点/高清次数双单位分账 + 报价绑定 input_hash/有效期 + 提交幂等与预留同事务）** | `src/v2/ledger-v2.mjs`（双单位批次/只追加台账/FEFO/操作键幂等/可用不负/`normalizeCost` 估算实际分开缺失 null）、`src/v2/quote-v2.mjs`、`src/v2/task-v2.mjs`（每项独立结算/失败释放/取消释放/按政策释放） | `test/v2-p0-04.js`：T10 并发 `[201,402]` + 幂等重放同任务 + 余额不负；成本缺失 null 不填 0；报价输入改变 `QUOTE_INPUT_MISMATCH`、过期 `QUOTE_EXPIRED` | 已实现且有验证证据（HTTP 级 + 落盘核对，模拟额度）；**订阅/套餐/支付/到期降级（P0-08）、真实收款未实现**，且价格为内部演示费率非真实定价 |
+| R02/T04 | 保持 W02 已验收状态；W04 新增账本/任务端点的未认证 401、跨空间拒绝、编辑人员 `billing_and_refund` 账务 403 负例 | `src/api.mjs` v2BillingRoute 走主链 + `requireV2Operation` | `test/v2-p0-04.js` 第 12 项 | 通过（模拟） |
+| T10 | **已实现且有验证证据（HTTP 级，W04）** | 同上 | 不同 key 并发恰一 201 一 402、只一笔合法预留、余额不负；同 key 重放返回同 task 且 `applied=false`；落盘核对仅 2 条 reserve | 通过（模拟） |
+| T11 | **已实现且有验证证据（HTTP 级，W04）** | `claimTask`/`assertFencing`/`completeItem` | 崩溃接管 token 1→2、旧 token 迟到写 `FENCING_TOKEN_REJECTED` 且 consumed=0、新 worker 结算 consumed=9 不重复扣、终态不可改 | 通过（模拟） |
+| T12 | **已实现且有验证证据（HTTP 级，W04）** | `markTimeoutUnknown`/`releaseByPolicy`/`recordLateResult` | 标 `reconcile_required` 保持 running 不盲重发、未到窗口拒绝释放、到点释放回款、迟到结果隔离且 captured=false/consumed=0、成本 unknown/null | 通过（模拟） |
+| R03/R04/R05/R06/R07/R08/R09/R12 | 未变化（本包无商品/素材/生产链/界面改动） | — | — | 保持既有状态 |
+
+**如实边界（不得宣称已解决）**：① W04 的 V2 双单位账本/统一七态任务与 legacy `credits.mjs` 单单位账本/`jobs.mjs` 状态机是**两套并存语义**（统一属 P0-09 迁移）；② 报价费率为 `v2-demo-rate.1` **内部演示点数**，`testing:true`，不移植任何 V1 价格或套餐含量，不代表真实货币/模型价格/可购买权益（V03/V08 未冻结）；③ 本包**未启动真实异步 worker 进程**，租约/接管/迟到写用可注入 clock + 显式持久化动作验证状态与账本不变量（D24/X17），事件真实消费与重跑仍属 P0-07；④ 单进程 JSON `store.mutate` 串行化是本地事务边界，**多进程/事务数据库并发未达生产要求**（X16/BLOCKERS）；⑤ 全量 `npm test`、浏览器走查、真实模型/真实支付/生产迁移均未验证。
