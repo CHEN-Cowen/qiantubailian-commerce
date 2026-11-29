@@ -100,6 +100,28 @@ import {
   enqueueBridgeJob as v2EnqueueBridgeJob,
   enqueueOutboxJob as v2EnqueueOutboxJob,
 } from './v2/async-worker.mjs';
+// V2-W08：P0-05 基础文生图生产链（R07 / R08 基础 / T07）。全部加 v2 前缀别名，
+// 避免与 createApi 内部同名函数/常量冲突（同 W06/W07 的 X19/X20 口径）。
+import {
+  W08_TABLES as V2_W08_TABLES,
+  DEFAULT_MAX_GENERATION_ATTEMPTS as V2_MAX_GENERATION_ATTEMPTS,
+  PRODUCTION_RULE_VERSION as V2_PRODUCTION_RULE_VERSION,
+  REVIEW_RULE_VERSION as V2_REVIEW_RULE_VERSION,
+  PRODUCTION_CAPABILITY_MATRIX as V2_PRODUCTION_CAPABILITY_MATRIX,
+  productionContract as v2ProductionContract,
+  createProductionJob as v2CreateProductionJob,
+  runGeneration as v2RunGeneration,
+  runDeterministicReview as v2RunDeterministicReview,
+  confirmProduction as v2ConfirmProduction,
+  getJob as v2GetProductionJob,
+  listJobs as v2ListProductionJobs,
+  listGenerations as v2ListProductionGenerations,
+  listReviews as v2ListProductionReviews,
+  listOutputs as v2ListProductionOutputs,
+  getOutput as v2GetProductionOutput,
+  presentJob as v2PresentProductionJob,
+  presentOutput as v2PresentProductionOutput,
+} from './v2/production.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -690,6 +712,12 @@ export function createApi({
     // 写裁决在端点内 requireV2Operation，不复制任何前置鉴权旁路。
     if (resource === 'v2' && ['impact', 'deliveries', 'worker'].includes(rest[1])) {
       return v2W07Route(ctx, req, rest, method, send);
+    }
+    // V2-W08：P0-05 基础文生图生产链。与 W01–W07 一样走统一主链
+    // （resolveContext → assertSameOrigin → assertCsrf → requireAction），
+    // 写裁决在端点内 requireV2Operation，不复制任何前置鉴权旁路。
+    if (resource === 'v2' && rest[1] === 'production') {
+      return v2ProductionRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -9179,6 +9207,159 @@ export function createApi({
         note: '游客保留期/上传与调用限额属 V04 待冻结配置；会话 ID 不是访问凭证，需保存明文凭证用于刷新恢复与注册认领。',
       });
     }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  // ==================== V2.0 W08：P0-05 基础文生图生产链（R07 / R08 基础 / T07） ====================
+  // 全部走统一主链（resolveContext → assertSameOrigin → assertCsrf → requireAction），
+  // 写裁决在端点内 requireV2Operation；函数声明（hoist）确保在提前 return publish 之后仍可访问。
+  // 所有写操作包在单个 store.mutate 且在 mutate 内 v2Guard 抛错整体回滚，避免半成品作业落盘。
+  // providerInfo 取自 createApi 闭包：默认 mock / simulated_only 可用；真实未验收 Provider
+  // （mode≠mock 且 acceptance='not_verified'）由领域层 assertProviderReady 拒绝，不冒充真实模型交付。
+
+  function v2W08At() {
+    return new Date(clock());
+  }
+
+  /** 故障注入参数只在宿主显式开启 allowScenarioInjection 时生效（演示/测试环境）。 */
+  function v2W08Scenario(body, key, fallback = null) {
+    return allowScenarioInjection ? (body?.[key] ?? fallback) : fallback;
+  }
+
+  function v2W08Limit(query) {
+    return clampInt(Number(query.get('limit')), 1, 200, 100);
+  }
+
+  async function v2ProductionRoute(ctx, req, rest, method, send) {
+    const at = v2W08At();
+    const parts = rest.slice(1); // ['production', <section>, <id?>, <action?>]
+    const section = parts[1];
+    const query = new URL(req.url, 'http://localhost').searchParams;
+
+    // ---- 契约（只读）：能力矩阵、规则版本、表与如实边界 ----
+    if (parts.length === 2 && section === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, {
+        module: 'V2-W08', testing: true,
+        tables: [...V2_W08_TABLES],
+        production_rule_version: V2_PRODUCTION_RULE_VERSION,
+        review_rule_version: V2_REVIEW_RULE_VERSION,
+        capability_matrix: Object.entries(V2_PRODUCTION_CAPABILITY_MATRIX)
+          .map(([key, value]) => ({ key, ...value })),
+        ...v2ProductionContract(providerInfo),
+      });
+    }
+
+    // ---- 生产作业 ----
+    if (section === 'jobs' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      if (method === 'GET' || method === 'HEAD') {
+        requireSession(ctx);
+        const jobs = await store.read(data => v2ListProductionJobs(data, ctx.tenantId, { limit: v2W08Limit(query) }));
+        return send(200, { module: 'V2-W08', jobs });
+      }
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req);
+      const result = await store.mutate(data => {
+        const quote = data.v2_quotes?.[body?.quote_id] ?? null;
+        if (!quote || quote.tenant_id !== ctx.tenantId) throw v2Fail('QUOTE_NOT_FOUND');
+        // 传 v2_quotes 原始对象（含 input_snapshot），不用 presentQuote 脱敏视图。
+        return v2Guard(v2CreateProductionJob(data, {
+          tenantId: ctx.tenantId, quote, input: body?.input, providerInfo,
+          requestedCapabilities: body?.requested_capabilities ?? [],
+          skuScopeReason: body?.sku_scope_reason ?? '',
+          factEvidenceRefs: body?.fact_evidence_refs ?? [],
+          productSnapshot: body?.product_snapshot ?? null,
+          actorId: ctx.actorId, at,
+        }));
+      });
+      return send(201, { module: 'V2-W08', testing: true, ...result });
+    }
+    if (section === 'jobs' && parts.length === 3) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const job = await store.read(data => v2GetProductionJob(data, ctx.tenantId, parts[2]));
+      if (!job) throw v2Fail('PRODUCTION_JOB_NOT_FOUND'); // 跨租户一律 404，不泄漏存在性
+      return send(200, { module: 'V2-W08', job: v2PresentProductionJob(job) });
+    }
+    if (section === 'jobs' && parts.length === 4 && parts[3] === 'generate') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req);
+      const result = await store.mutate(data => v2Guard(v2RunGeneration(data, {
+        tenantId: ctx.tenantId, jobId: parts[2],
+        failGeneration: Boolean(v2W08Scenario(body, 'fail_generation', false)),
+        cost: v2W08Scenario(body, 'cost', null),
+        maxAttempts: clampInt(v2W08Scenario(body, 'max_attempts', V2_MAX_GENERATION_ATTEMPTS),
+          1, 10, V2_MAX_GENERATION_ATTEMPTS),
+        actorId: ctx.actorId, at,
+      })));
+      return send(201, { module: 'V2-W08', testing: true, ...result });
+    }
+    if (section === 'jobs' && parts.length === 4 && parts[3] === 'review') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req);
+      const result = await store.mutate(data => v2Guard(v2RunDeterministicReview(data, {
+        tenantId: ctx.tenantId, jobId: parts[2],
+        hardFactFailed: Boolean(v2W08Scenario(body, 'hard_fact_failed', false)),
+        aestheticScore: v2W08Scenario(body, 'aesthetic_score', null),
+        actorId: ctx.actorId, at,
+      })));
+      return send(201, { module: 'V2-W08', testing: true, ...result });
+    }
+    if (section === 'jobs' && parts.length === 4 && parts[3] === 'confirm') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      const { v2Role } = await requireV2Operation(ctx, 'publish_and_adopt');
+      const body = await readJson(req);
+      const result = await store.mutate(data => v2Guard(v2ConfirmProduction(data, {
+        tenantId: ctx.tenantId, jobId: parts[2],
+        reportId: body?.report_id ?? null,
+        decision: body?.decision ?? 'adopt',
+        reason: body?.reason ?? '',
+        actorV2Role: v2Role, actorId: ctx.actorId, at,
+      })));
+      return send(200, { module: 'V2-W08', testing: true, ...result });
+    }
+
+    // ---- 生成记录 / 检查报告 / 内容产出（只读） ----
+    if (section === 'generations' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const generations = await store.read(data => v2ListProductionGenerations(data, ctx.tenantId, {
+        jobId: query.get('job_id') || null, limit: v2W08Limit(query),
+      }));
+      return send(200, { module: 'V2-W08', generations });
+    }
+    if (section === 'reviews' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const reviews = await store.read(data => v2ListProductionReviews(data, ctx.tenantId, {
+        jobId: query.get('job_id') || null, limit: v2W08Limit(query),
+      }));
+      return send(200, { module: 'V2-W08', reviews });
+    }
+    if (section === 'outputs' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const outputs = await store.read(data => v2ListProductionOutputs(data, ctx.tenantId, {
+        jobId: query.get('job_id') || null, limit: v2W08Limit(query),
+      }));
+      return send(200, { module: 'V2-W08', outputs });
+    }
+    if (section === 'outputs' && parts.length === 3) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const output = await store.read(data => v2GetProductionOutput(data, ctx.tenantId, parts[2]));
+      if (!output) throw v2Fail('PRODUCTION_OUTPUT_NOT_FOUND');
+      return send(200, { module: 'V2-W08', output: v2PresentProductionOutput(output) });
+    }
+
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   }
 

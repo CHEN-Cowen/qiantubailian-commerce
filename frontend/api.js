@@ -556,4 +556,34 @@ export const api = {
     `/api/v2/worker/outbox/${encodeURIComponent(eventId)}`, { method: 'POST', json: {} }),
   /** 手动 tick 仅用于确定性测试；worker start 后后台自动消费，不依赖此端点。 */
   v2WorkerTick: () => call('/api/v2/worker/tick', { method: 'POST', json: {} }),
+
+  // V2-W08：P0-05 基础文生图生产链（R07 / R08 基础 / T07）。
+  // 模拟 Provider 确定性样本；真实模型/视觉质量/OCR/账单/对象存储均未接入（testing:true）。
+  v2ProductionContract: () => call('/api/v2/production/contract'),
+  /** 创建作业：须先取 W04 报价，提交 quote_id + 原始 input；SPU 级任务 sku_id 为空须给 sku_scope_reason。 */
+  v2CreateProductionJob: body => call('/api/v2/production/jobs', { method: 'POST', json: body }),
+  v2ListProductionJobs: () => call('/api/v2/production/jobs'),
+  v2GetProductionJob: jobId => call(`/api/v2/production/jobs/${encodeURIComponent(jobId)}`),
+  /** 生成/检查/采用均只读冻结绑定快照；故障注入参数仅测试环境生效。 */
+  v2GenerateProductionJob: (jobId, body = {}) => call(
+    `/api/v2/production/jobs/${encodeURIComponent(jobId)}/generate`, { method: 'POST', json: body }),
+  v2ReviewProductionJob: (jobId, body = {}) => call(
+    `/api/v2/production/jobs/${encodeURIComponent(jobId)}/review`, { method: 'POST', json: body }),
+  /** 人工确认采用仅店主/管理员；需 ≥8 字理由 + 有效检查报告，硬事实失败不得采用。 */
+  v2ConfirmProductionJob: (jobId, body) => call(
+    `/api/v2/production/jobs/${encodeURIComponent(jobId)}/confirm`, { method: 'POST', json: body }),
+  v2ListProductionGenerations: (jobId) => {
+    const query = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    return call(`/api/v2/production/generations${query}`);
+  },
+  v2ListProductionReviews: (jobId) => {
+    const query = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    return call(`/api/v2/production/reviews${query}`);
+  },
+  v2ListProductionOutputs: (jobId) => {
+    const query = jobId ? `?job_id=${encodeURIComponent(jobId)}` : '';
+    return call(`/api/v2/production/outputs${query}`);
+  },
+  v2GetProductionOutput: outputId => call(
+    `/api/v2/production/outputs/${encodeURIComponent(outputId)}`),
 };

@@ -69,6 +69,9 @@ const TABLES = Object.freeze([
   // 不 bump schema_version（normalize 用 EMPTY_DATA 补齐）。
   'v2_content_versions', 'v2_impact_assessments', 'v2_export_deliveries',
   'v2_worker_jobs', 'v2_worker_runs',
+  // V2-W08：P0-05 基础文生图生产链（生产作业、生成记录、检查报告、内容产出；只增不改，
+  // 冻结绑定快照；与 legacy/W01–W07 各表并存，旧数据缺表按空表补齐，不 bump schema_version）。
+  'v2_production_jobs', 'v2_generation_records', 'v2_review_reports', 'v2_production_outputs',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -99,6 +102,7 @@ const EMPTY_DATA = () => ({
   v2_guest_sessions: {}, v2_guest_items: {}, v2_guest_migrations: {},
   v2_content_versions: {}, v2_impact_assessments: {}, v2_export_deliveries: {},
   v2_worker_jobs: {}, v2_worker_runs: {},
+  v2_production_jobs: {}, v2_generation_records: {}, v2_review_reports: {}, v2_production_outputs: {},
 });
 
 function normalize(raw) {

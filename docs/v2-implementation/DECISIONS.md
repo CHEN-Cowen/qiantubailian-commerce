@@ -113,5 +113,25 @@
 | X28 | 首跑 15/16 暴露两个真实实现缺陷：① `classifyContent` 纠正依据后事实逐项一致仍保守返回 `needs_review`，导致纠正后无法导出；② `enqueueBridgeJob` 幂等检查晚于事件状态检查，worker 在两次桥接请求间结算事件后第二次误报 409 | 断言失败 | ① 新增确定性 `facts_consistent → no_update` 分支（逐字段 evidence 全 consistent，非 AI 无据判定，仍冲突仍在第 1 步判 must_update）；② **幂等检查优先于状态拒绝**（同 D34/W06 口径），并把「已结算事件拒绝」断言改为「已由其它路径结算且无桥接作业」的事件。修实现、不删测试、不降断言，复跑 16/16 |
 | X29 | worker 每次 tick 若都 `store.mutate` 写盘，会给 W01–W06 回归引入额外持久化动作 | 可能影响既有回归与性能 | `tickOnce` 先 `store.read` 判断有无 pending/租约过期作业，无作业只读不写盘；W07 三组回归 534 项 0 fail 证明无退化 |
 
+## W08 决策登记（2026-11-29，P0-05 基础文生图生产链 R07/R08/T07）
+| ID | 决策 | 依据 | 落地 |
+|---|---|---|---|
+| D44 | 沿用「独立 V2 模块 + 4 张新表、不改写 legacy/W01–W07 语义」增量策略；新增 `src/v2/production.mjs` + `v2_production_jobs`/`v2_generation_records`/`v2_review_reports`/`v2_production_outputs` | 同 D16/D19/D25；统一映射属 P0-09 | 4 表加入 `TABLES`/`EMPTY_DATA()`，`normalize()` 缺表补齐不 bump `schema_version` |
+| D45 | 复用 W04 `validateQuoteForSubmit`/`normalizeCost`/`stableHash` 与 W05 `assertReferenceable`/`assertFactEvidence`/`recordDependency`/`recordAiReference`，不重建报价/素材链 | R07 版本绑定与 R05 AI 边界已有可验证实现 | `createProductionJob` 服务端重算 `input_hash`、冻结全字段 `binding_snapshot` + `binding_hash`；`confirmProduction` 只登记 AI 内容引用 |
+| D46 | 不调用 W04 `submitTask`、不接 W07 `async-worker`；生成为确定性同步模拟 | 04 依赖图 P0-05 前置不含 P0-07；本包不产生用户费用，避免账本耦合；避免改写 W07 破坏回归 | 如实标注「未串联账本预留/结算」「未接真实异步生产调度」，统一属 P0-09/P0-10 |
+| D47 | 模拟 Provider 能力矩阵：6 个 P0 基础能力 `entry_available:true`/`verified:false`，6 个未验证能力 `entry_available:false`；真实未验收 Provider 入口不可用 | 01 文档第 86 行、02-PRD R07「不对未经验证模型声明支持蒙版/多图/透明背景/特定分辨率」 | `PRODUCTION_CAPABILITY_MATRIX` + `CAPABILITY_ALIASES`；`assertProviderReady` 拒绝 `acceptance:'not_verified'` 且 mode≠mock（默认 mock/`simulated_only` 可用） |
+| D48 | R08 基础审核：三维度 + 用途确定性检查；硬事实失败优先于美学分；视觉质量模型未配置恒 `unavailable` → `needs_human` 不自动通过；人工确认仅 `shop_owner`/`admin`、需 ≥8 字理由 + 有效报告 | 02-PRD R08、04 第 37 行「P0 允许审核依靠管理员人工确认，不宣称自动 Agent 已完成」 | `runDeterministicReview`/`confirmProduction`；`REVIEW_RULE_VERSION='v2-production-review.1'` |
+| D49 | 成本 `unknown` 时估算/实际两金额恒 `null` 不填 0；故障注入为正常业务结果（落盘 failed 记录 + 作业不推进），不计入成功；有限调用上限 3 | 01 文档第 72–76 行、03 文档 52 行、A04「业务失败不扣创作点」 | `normalizeCost` 复用；`runGeneration` 在 `failGeneration` 时保持 `state:'planned'`；`PRODUCTION_ATTEMPT_LIMIT` |
+| D50 | 新增端点全部走统一主链 + `requireV2Operation`（创建/生成/检查 `draft_and_produce`，人工确认 `publish_and_adopt`）；写操作在单个 `store.mutate` 内 `v2Guard` 抛错整体回滚 | W02/W03 主链约定、X26 TDZ 坑 | `v2ProductionRoute` 与辅助函数全用函数声明；`createProductionJob` 内 `recordDependency` 失败时靠 mutate 回滚避免半成品 job 落盘 |
+| D51 | 错误码分表扩展：新增 `PRODUCTION_ERROR_CATALOG` 17 码并接入 `lookupErrorCode`，复用 W04/W05 已登记码，`ERROR_CATALOG` 的 R10 十三码键集合不变 | W01 契约断言 | `src/v2/error-contract.mjs` |
+| D52 | 新增测试命名 `test/v2-p0-08.js`（`test/v2-p0-05.js` 是 W05/P0-03，勿混淆），登记 `package.json` 显式清单 52→53 文件 | 工程约定（新增测试不登记则不执行） | `package.json` `scripts.test` |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X30 | `quote.input_snapshot` 原始对象含 `bindings`/`purpose`/`deliverables`/`revision`，但 `presentQuote()` 是脱敏视图 | 若端点传脱敏视图，`createProductionJob` 无法冻结商品快照与全字段绑定 | `/api/v2/production/jobs` 从 `data.v2_quotes` 取**原始 quote 对象**（含 `input_snapshot`），不用 `presentQuote` |
+| X31 | 默认 Provider 为 `mock`/`simulated_only`，真实 `seedream` 为 `not_verified` | 若不区分，真实未验收 Provider 会冒充可用 | `assertProviderReady` 按 `acceptance` + `mode` 裁决；读 `src/providers/index.mjs` 确认默认值，测试环境无需注入 |
+| X32 | 正式测试首跑 8/11 的 3 个失败 | 断言期望值写错 | ① `replaceAssetVersion` 哈希在 `version.original.sha256`（非 `version.sha256`）；② 两次 `COST_VALUE_INVALID` 与 attempt 超限都不落盘，`listGenerations` 应为 3 非 4；③ `v2_generation_records` 持久化应为 3 非 4。**均为测试断言错误，非实现缺陷**；修期望值并加注释，未删测试、未降断言、未改产品代码，复跑 11/11 |
+| X33 | 汇总三组回归时 Node 读 `/tmp/w08-g*.log` 报 `ENOENT: E:\tmp\...` | Git Bash `/tmp` 与 Windows Node 路径语义不同 | 三组测试本身已 `EXIT=0`；用 `cygpath -w /tmp | tr '\\' '/'` 转为 `C:/Users/cchen/AppData/Local/Temp` 后重新汇总成功，**未重跑测试** |
+
 ## 待冻结（不自行改写为已确认）
 A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `invitationTtlMs` 配置，未冒充已确认）；V03 正式套餐价格/含量/有效期；V04 游客保留期/上传与调用限额/安全恢复机制与店铺席位上限（**W06 已提供 `guestLimits` 注入入口：`ttlMs/maxItems/maxCalls`，缺省测试保护值并标 `testing:true`；仍未冻结产品定值，无真实定时清理与凭证恢复链路**；W02 未设席位上限，接受时只校验不重复入会）；V05 质量阈值；V06 存量归属；V08 点数有效期/退款/删除保留。涉及资产归属、真实收费、权限扩大的冲突须明确决定后才执行相关动作。**W07 追加待冻结/未验证**：高清交付的真实高清文件生成与对象存储/CDN、影响分析的真实视觉比对/OCR/AI 辅助解释与批量影响分析（P1-05）、订阅/套餐/支付核验/到期降级（P0-08）、V2 与 legacy 统一映射与生产数据迁移重跑（P0-09）、界面贯通（P0-10）、独立多写进程/进程级 kill 崩溃恢复（W04-R3/X16）均未实现或未验证，不得改写为已确认；高清次数为内部演示权益（`testing:true`），未冒充真实货币或可购买套餐。

@@ -232,3 +232,23 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 - 现有测试失败须区分历史问题与本次回归，记录依据；**不得删除测试、降低关键断言或仅更新快照掩盖失败**。
 - 测试替身通过 ≠ 生成质量通过；界面存在 ≠ 功能可用。
 - 未验证项写「未验证」，部分完成写「部分完成」；关键权限、原图保护、历史版本、扣费、支付、迁移未解决前不得声称可生产上线。
+
+## W08 验证（2026-11-29 21:48，本地未提交）
+环境与 W07 相同：托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2），临时数据目录 + `createApp` + session 注册 + CSRF + 可注入 clock + `allowScenarioInjection:true`；三组回归仅测试子进程内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`。
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 语法 / 导入 | `node --check` `src/v2/production.mjs`、`src/v2/error-contract.mjs`、`src/store.mjs`、`src/api.mjs`、`frontend/api.js`；动态 import + 领域冒烟（heredoc） | 全过；`=== DOMAIN SMOKE PASSED (13 groups) ===` |
+| 领域冒烟 | 13 组：错误码分表（R10=13 / W08=17 / lookup 接入）、能力矩阵、SPU 原因、冻结快照、T07、context_hash 必填、Provider 未验收、成本 unknown、硬事实闸门、确认权限、故障注入 + 采用、attempt 上限、跨租户 + 4 表 + contract | 全绿 |
+| HTTP 冒烟 | 12 组：契约、401/CSRF、W04 报价、冻结作业、负例、缺快照、跨租户 404、成本/故障注入、硬事实闸门、正常采用、只读列表 + 跨租户 output、attempt 上限、**`data.json` 持久化 4 表且 `schema_version=1`** | `=== HTTP SMOKE PASSED (12 groups) ===` |
+| 新增验收 | `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000 node --test test/v2-p0-08.js` | **11 项 / 11 pass / 0 fail / 0 skipped**（首跑 8/11，3 处为测试断言期望值写错 → 修正后复跑 11/11；详见 DECISIONS X32） |
+| 受影响回归（一） | `node --test --test-concurrency=4 test/index.js … test/v2-p0-08.js`（18 文件，G1 增 `test/v2-p0-08.js`）→ `/tmp/w08-g1.log` | **199 项 / 198 pass / 0 fail / 1 skipped**，`not ok` 行 0、`hookFailed` 0 |
+| 受影响回归（二） | `node --test --test-concurrency=4 test/m03.js … test/e07.js`（17 文件）→ `/tmp/w08-g2.log` | **159 项 / 159 pass / 0 fail**，`not ok` 行 0、`hookFailed` 0 |
+| 受影响回归（三） | `node --test --test-concurrency=4 test/r02.js … test/visual-strategy.js`（18 文件）→ `/tmp/w08-g3.log` | **187 项 / 187 pass / 0 fail**，`not ok` 行 0、`hookFailed` 0 |
+| 合计 | 三组（与 W07 相同文件组合与并发度，仅 G1 增 `test/v2-p0-08.js`） | **545 项 / 544 pass / 0 fail / 1 skipped**（较 W07 基线 534 项 +11 且全 pass），三组 `EXIT=0`、**无退化、无 hookFailed** |
+
+三组文件合计 **53**，等于 `package.json` 显式 test 清单全部文件（分组跑而非一次性 `npm test`，沙箱限制如实标注）。汇总脚本首次读 `/tmp` 报 `ENOENT` 属 Git Bash 与 Windows Node 路径语义差异（DECISIONS X33），三组测试本身已完成且 `EXIT=0`，转换路径后重新汇总成功，未重跑测试。
+
+**首跑 3 个失败的处理（非实现缺陷，未降低断言）**：① `replaceAssetVersion` 返回的文件哈希在 `version.original.sha256`；② 两次 `COST_VALUE_INVALID` 成本校验失败与 `PRODUCTION_ATTEMPT_LIMIT` 超限都不落盘，`listGenerations` 应为 3；③ `data.json` 的 `v2_generation_records` 应为 3（jobA failed 1 + jobB 1 + jobC 1）。三项均为测试断言期望值错误，修期望值并加注释说明「失败不落盘」正是期望行为；未删测试、未降关键断言、未改产品代码；复跑 11/11。
+
+**W08 未验证**：全量 `npm test` 一次性执行（沙箱限制）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实模型/视觉质量/OCR/真实账单/真实图片文件/对象存储/CDN、真实模型调用与收费（F04/V01/V02 外部阻塞）、与 W04 账本预留/结算串联（P0-09/P0-10）、真实异步生产调度（本包为确定性同步模拟）、W03 `resolveEffective` 商品快照全链重建、三轮 Agent/局部编辑/图生图/蒙版/多图/透明背景/特定分辨率、订阅/套餐/支付核验/到期降级（P0-08）、V2 与 legacy 统一映射与生产数据迁移重跑（P0-09）、界面贯通（P0-10）、独立多写进程/进程级 kill 崩溃恢复、多进程/事务数据库并发边界。

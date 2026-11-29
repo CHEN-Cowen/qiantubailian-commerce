@@ -229,6 +229,32 @@ export const WORKER_ERROR_CATALOG = Object.freeze({
   WORKER_UNEXPECTED_ERROR: Object.freeze({ status: 502, action: '异步消费异常已落盘为失败作业，原始证据保留，可重跑', retryable: true }),
 });
 
+/**
+ * W08：P0-05 基础文生图生产链的业务错误码（R07 / R08 基础 / T07）。
+ * 与 R10 十三码及 W02–W07 扩展码分表登记，保持 R10 注册表键集合稳定（W01 有断言）。
+ * QUOTE_INPUT_MISMATCH / QUOTE_EXPIRED / QUOTE_NOT_FOUND（W04 LEDGER 表）、
+ * COST_VALUE_INVALID（W04）、ASSET_*（W05）等复用已登记码，不重复登记。
+ */
+export const PRODUCTION_ERROR_CATALOG = Object.freeze({
+  PRODUCTION_QUOTE_REQUIRED: Object.freeze({ status: 422, action: '提供有效的报价 ID 与完整输入，先获取报价再创建生产作业', retryable: true }),
+  PRODUCTION_CONTEXT_SNAPSHOT_REQUIRED: Object.freeze({ status: 422, action: '每个任务必须固化有效商品快照（context_hash），补齐后重新报价', retryable: false }),
+  PRODUCTION_SKU_SCOPE_REASON_REQUIRED: Object.freeze({ status: 422, action: 'SPU 级任务 sku_id 为空时须写明原因，例如「SPU 级通用主图，不区分 SKU」', retryable: true }),
+  PRODUCTION_WORKSPACE_MISMATCH: Object.freeze({ status: 409, action: '工作空间由服务端按会话裁决，客户端声明不一致，请重新选择空间后提交', retryable: false }),
+  PRODUCTION_CAPABILITY_UNAVAILABLE: Object.freeze({ status: 422, action: '该模型能力尚未验证，入口保持不可用；请移除请求或改用 P0 基础文生图，不伪装为普通重生成', retryable: false }),
+  PRODUCTION_PROVIDER_NOT_VERIFIED: Object.freeze({ status: 503, action: '真实模型 Provider 尚未完成能力/价格验收，入口保持不可用', retryable: false }),
+  PRODUCTION_JOB_NOT_FOUND: Object.freeze({ status: 404, action: '确认生产作业 ID 或返回作业列表重新选择', retryable: false }),
+  PRODUCTION_JOB_STATE_INVALID: Object.freeze({ status: 409, action: '当前作业状态不允许该操作，请按冻结绑定→生成→检查→人工确认流程操作', retryable: false }),
+  PRODUCTION_ATTEMPT_LIMIT: Object.freeze({ status: 409, action: '已达到有限调用记录上限，禁止无上限模型试验；需新资料请另建任务重新报价', retryable: false }),
+  PRODUCTION_GENERATION_REQUIRED: Object.freeze({ status: 409, action: '先完成一次成功的生成调用，再进行规则检查', retryable: true }),
+  PRODUCTION_REVIEW_REQUIRED: Object.freeze({ status: 409, action: '须先完成规则检查并持有有效报告，审核不可用转人工确认，不用「无报告」当通过', retryable: true }),
+  PRODUCTION_REVIEW_NOT_READY: Object.freeze({ status: 409, action: '硬事实失败不得采用，也不能靠美学高分或人工确认绕过；请纠正依据后重做', retryable: false }),
+  PRODUCTION_CONFIRM_REASON_REQUIRED: Object.freeze({ status: 422, action: '人工确认需填写不少于 8 个字的理由并留审计', retryable: true }),
+  PRODUCTION_CONFIRM_FORBIDDEN: Object.freeze({ status: 403, action: '人工确认采用仅店主或管理员可操作；编辑人员可起草与生成', retryable: false }),
+  PRODUCTION_DECISION_INVALID: Object.freeze({ status: 422, action: '人工确认结论只能是 adopt（采用）或 reject（驳回）', retryable: true }),
+  PRODUCTION_OUTPUT_NOT_FOUND: Object.freeze({ status: 404, action: '确认内容版本 ID 或返回内容列表查看', retryable: false }),
+  PRODUCTION_OUTPUT_IMMUTABLE: Object.freeze({ status: 409, action: '内容版本不可改写；需要新资料请另建任务重新报价', retryable: false }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -246,6 +272,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(IMPACT_ERROR_CATALOG, code)) return IMPACT_ERROR_CATALOG[code];
   if (Object.hasOwn(DELIVERY_ERROR_CATALOG, code)) return DELIVERY_ERROR_CATALOG[code];
   if (Object.hasOwn(WORKER_ERROR_CATALOG, code)) return WORKER_ERROR_CATALOG[code];
+  if (Object.hasOwn(PRODUCTION_ERROR_CATALOG, code)) return PRODUCTION_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

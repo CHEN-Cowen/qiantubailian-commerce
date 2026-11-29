@@ -78,6 +78,12 @@
 
 **未执行的迁移演练**：构造 legacy 夹具的批量映射/校验/对账脚本、双读比较、回滚保留增量资产，均仍未执行（属 **P0-09** 与发布前条件；W06 只实现游客会话内的临时资产认领、W07 只实现事件/作业消费重跑，二者都不是生产数据迁移）；本轮只完成了「新增字段不破坏旧数据」的代码级兼容。**V2 商品档案与 legacy 两条商品链的统一映射、V2 双单位账本与 legacy 单单位余额的兑换映射、V2 游客链与 legacy 会话/前端演示的统一、V2 影响分析/交付/worker 链与 legacy 变更·依赖·手工 settle 的统一，均未执行**（需先决定存量归属 V06 与兑换比率，再在演练中映射并保留原始依据，禁止补造历史版本或臆造兑换；T17 生产迁移重跑须在 P0-09 演练中另行验证）。
 
+## W08 已落地的增量兼容（代码级，非生产迁移）
+- `src/store.mjs`：`TABLES` 在 W07 5 表之后新增 W08 4 表（`v2_production_jobs`/`v2_generation_records`/`v2_review_reports`/`v2_production_outputs`），`EMPTY_DATA()` 同步补 4 个 `{}`；`normalize()` 缺表按空表补齐，**`schema_version` 仍为 1**，不 bump、不改 `assertTableKeys` 逻辑。HTTP 冒烟与 `test/v2-p0-08.js` 均验证旧结构读入后 4 表齐备且 `schema_version=1`。
+- 新表全部为「只增不改」：生成记录、检查报告、内容产出 append-only；生产作业是独立子状态机（`planned/generated/reviewed/confirmed/rejected`），**不改写 W04 `v2_tasks` 七态、不改写 legacy `runs`/`events`/`jobs.mjs`**。
+- 冻结绑定快照 `binding_snapshot` 保存商品快照引用 `context_hash`、素材版本 `version_id` + `sha256`、报价/费率版本、`input_hash`、用途、模型标识、配置哈希；提交后商品/素材更新不影响执行（T07），旧资料不被改写。引用依赖通过 W05 `recordDependency` 记入 `v2_asset_dependencies`；AI 产出只写 `v2_ai_references`，**不写入 `v2_source_assets`/`v2_asset_versions`**。
+- 本包**未做任何生产数据迁移/删除/重写**；本地无存量样本，演练只用模拟夹具。V2 与 legacy 生产链统一映射、`v2_production_jobs` 与 W04 `v2_tasks` 的状态/账本对账、生产切换与回滚仍属 P0-09，需独立上线授权（B04）。
+
 ## 执行顺序（03 文档 7.2）
 1. 只读盘点运行路径、数据/文件数量、哈希、租户、余额、订单状态、运行任务与配置 → 保留源备份与清单。
 2. 编写版本化迁移与**反向兼容读取**；复制脱敏快照在隔离环境演练。顺序：身份/空间映射 → 商品与素材 → 快照/任务/内容 → 账本与订单。
