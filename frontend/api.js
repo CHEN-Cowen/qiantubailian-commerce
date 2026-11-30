@@ -586,4 +586,41 @@ export const api = {
   },
   v2GetProductionOutput: outputId => call(
     `/api/v2/production/outputs/${encodeURIComponent(outputId)}`),
+
+  // V2-W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 权益周期（R11、T13/T15）。
+  // 全部 testing:true 沙盒口径：V03/V08/B01 未冻结，价格/含量/有效期恒未定案，
+  // 不产生真实费用、不接真实收款。写操作仅店主可用，服务端统一主链裁决。
+  v2SubscriptionContract: () => call('/api/v2/subscription/contract'),
+  /** 登记配置版本：V03/V08 未冻结时商业数字恒 null；sandbox_profile 仅宿主/测试注入。 */
+  v2ListSubscriptionPlans: () => call('/api/v2/subscription/plans'),
+  v2CreateSubscriptionPlan: body => call('/api/v2/subscription/plans', { method: 'POST', json: body }),
+  v2GetSubscriptionPlan: planId => call(`/api/v2/subscription/plans/${encodeURIComponent(planId)}`),
+  v2ListSubscriptionOrders: () => call('/api/v2/subscription/orders'),
+  v2CreateSubscriptionOrder: body => call('/api/v2/subscription/orders', { method: 'POST', json: body }),
+  v2GetSubscriptionOrder: orderId => call(`/api/v2/subscription/orders/${encodeURIComponent(orderId)}`),
+  /** 沙盒结账：未冻结配置一律 409 PLAN_NOT_FROZEN，不静默放行到支付网关。 */
+  v2CheckoutSubscriptionOrder: orderId => call(
+    `/api/v2/subscription/orders/${encodeURIComponent(orderId)}/checkout`, { method: 'POST', json: {} }),
+  /** 回调报文按原始结构提交（{ event_type, data:{ out_trade_no, trade_state, amount, transaction_id } }）；
+   *  verified 由服务端 verifyNotify 产出，客户端不能声明 ok:true 绕过核验。 */
+  v2NotifySubscriptionOrder: (orderId, rawNotify) => call(
+    `/api/v2/subscription/orders/${encodeURIComponent(orderId)}/notify`, { method: 'POST', json: rawNotify }),
+  v2RefundSubscriptionOrder: (orderId, body = {}) => call(
+    `/api/v2/subscription/orders/${encodeURIComponent(orderId)}/refund`, { method: 'POST', json: body }),
+  /** 到期降级按可注入 clock 显式裁决，无后台定时器；购买权益不撤销、预留不清零。 */
+  v2EvaluateSubscriptionExpiry: () => call('/api/v2/subscription/expiry/evaluate', { method: 'POST', json: {} }),
+  v2SubscriptionPolicy: (operation) => {
+    const query = operation ? `?operation=${encodeURIComponent(operation)}` : '';
+    return call(`/api/v2/subscription/policy${query}`);
+  },
+  /** 三账对账逐笔核对，差异单列 discrepancies、不抹平。 */
+  v2ListReconciliations: () => call('/api/v2/subscription/reconciliations'),
+  v2BuildReconciliation: () => call('/api/v2/subscription/reconciliations', { method: 'POST', json: {} }),
+  v2GetReconciliation: reportId => call(
+    `/api/v2/subscription/reconciliations/${encodeURIComponent(reportId)}`),
+  v2ListSubscriptionEvents: (orderId) => {
+    const query = orderId ? `?order_id=${encodeURIComponent(orderId)}` : '';
+    return call(`/api/v2/subscription/events${query}`);
+  },
+  v2ListEntitlements: () => call('/api/v2/subscription/entitlements'),
 };

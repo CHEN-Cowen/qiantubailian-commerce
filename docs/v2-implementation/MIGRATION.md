@@ -106,6 +106,12 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --verify
 ```
 以上脚本本轮尚未创建；创建后在此登记实际命令、映射表、校验输出与证据位置。`scripts/v2-migrate.mjs` 属 W/P0-09 范围。
 
+## W09 增量兼容（2026-11-30，P0-08 订阅支付底座，沙盒口径）
+- **本包未执行任何生产迁移、未改动 `runtime/data.json` 生产数据、未创建 `scripts/v2-migrate.mjs`**（命令占位仍为空，属 P0-09 范围）。W09 只新增 5 张 V2 表 `v2_plan_versions`/`v2_subscription_orders`/`v2_payment_events`/`v2_entitlements`/`v2_reconciliation_reports`，`store.normalize()` 缺表按空表补齐、**不 bump `schema_version`**；旧数据（含 W08 4 表）保持可读，`test/v2-p0-09.js` 已断言 5 表落盘且 `schema_version=1`、W08 表保留。
+- **两套语义并存，不在 W09 做统一映射**：legacy `billing_orders`/`payment_events`/`credit_lots`、`src/credits.mjs` 单单位「张」账本、`src/plans.mjs` 硬编码 5 档价格，与 W09 独立 V2 订阅链 + W04 双单位账本并存。W09 **不读写 legacy 表、不把硬编码价当定价依据**；旧订单/余额/权益的映射、兑换规则、历史订单权益归属（V06）均留待 P0-09 决定后执行。
+- **P0-09 迁移时需新增的对账维度（本包已提供确定性口径，但无存量样本）**：① 订单账（`v2_subscription_orders` 状态/金额/币种/`transaction_id`/冻结 `plan_snapshot`）与 legacy `billing_orders` 映射；② 权益账（W04 `v2_ledger_entries` 双单位 grant/expire + `v2_entitlements` 周期，购买批次 `expires_at:null`、赠点批次独立周期）与 legacy `credit_lots` 单单位余额映射，兑换规则未确认前**保留兼容账目、不臆造兑换**；③ 支付事件账（`v2_payment_events` append-only，含 `notify_rejected`/`reconcile_required`/`refund_settled`）与 legacy `payment_events` 去重映射；④ `v2_reconciliation_reports` 的 `discrepancies` **单列不抹平**，禁止以「迁移调整」无依据填平差异。
+- **真实商业化边界**：V03/V08/B01 未冻结，W09 沙盒金额（宿主注入剖面）**不得作为真实应收/已收/退款或可购买商品的迁移依据**；真实支付回调的持久接收队列、切换后去重处理（本文件第 5 条）需 B01 解除与独立上线授权后演练；生产数据迁移/删除/重写属**未授权项**。
+
 ## 兼容与回退约束
 - 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
 - 切换后有新写入时，回滚必须保留增量资产与财务记录。

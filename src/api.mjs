@@ -122,6 +122,36 @@ import {
   presentJob as v2PresentProductionJob,
   presentOutput as v2PresentProductionOutput,
 } from './v2/production.mjs';
+// V2-W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 权益周期与到期降级（R11 / T13 / T15）。
+// 全部加 v2 前缀别名，避免与 createApi 内部同名函数/常量冲突（同 W06/W07/W08 口径）。
+import {
+  W09_TABLES as V2_W09_TABLES,
+  SUBSCRIPTION_RULE_VERSION as V2_SUBSCRIPTION_RULE_VERSION,
+  RECONCILIATION_RULE_VERSION as V2_RECONCILIATION_RULE_VERSION,
+  ORDER_STATES as V2_ORDER_STATES,
+  PAYMENT_EVENT_TYPES as V2_PAYMENT_EVENT_TYPES,
+  UNFROZEN_FIELDS as V2_UNFROZEN_FIELDS,
+  EXPIRED_ALLOWED_OPERATIONS as V2_EXPIRED_ALLOWED_OPERATIONS,
+  EXPIRED_DENIED_OPERATIONS as V2_EXPIRED_DENIED_OPERATIONS,
+  subscriptionContract as v2SubscriptionContract,
+  upsertPlanVersion as v2UpsertPlanVersion,
+  listPlanVersions as v2ListPlanVersions,
+  getPlanVersion as v2GetPlanVersion,
+  createOrder as v2CreateSubscriptionOrder,
+  getOrder as v2GetSubscriptionOrder,
+  listOrders as v2ListSubscriptionOrders,
+  requestCheckout as v2RequestSubscriptionCheckout,
+  settlePaymentNotification as v2SettlePaymentNotification,
+  requestRefund as v2RequestSubscriptionRefund,
+  evaluateExpiry as v2EvaluateSubscriptionExpiry,
+  operationAllowedAfterExpiry as v2SubscriptionOperationAllowed,
+  buildReconciliation as v2BuildReconciliation,
+  getReconciliation as v2GetReconciliation,
+  listReconciliations as v2ListReconciliations,
+  listPaymentEvents as v2ListPaymentEvents,
+  listEntitlements as v2ListEntitlements,
+  v2SandboxPaymentProvider as v2MakeSandboxPaymentProvider,
+} from './v2/subscription.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -718,6 +748,13 @@ export function createApi({
     // 写裁决在端点内 requireV2Operation，不复制任何前置鉴权旁路。
     if (resource === 'v2' && rest[1] === 'production') {
       return v2ProductionRoute(ctx, req, rest, method, send);
+    }
+    // V2-W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 权益周期与到期降级。
+    // 与 W01–W08 一样走统一主链（resolveContext → assertSameOrigin → assertCsrf → requireAction），
+    // 写裁决在端点内 requireV2Operation('billing_and_refund')（矩阵仅 shop_owner 为 true），
+    // 不复制任何前置鉴权旁路（微信真实回调前置验签是 legacy 唯一例外，本包不新增）。
+    if (resource === 'v2' && rest[1] === 'subscription') {
+      return v2SubscriptionRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -9207,6 +9244,226 @@ export function createApi({
         note: '游客保留期/上传与调用限额属 V04 待冻结配置；会话 ID 不是访问凭证，需保存明文凭证用于刷新恢复与注册认领。',
       });
     }
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  // ==================== V2.0 W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 到期降级 ====================
+  // 全部走统一主链（resolveContext → assertSameOrigin → assertCsrf → requireAction），
+  // 写裁决在端点内 requireV2Operation('billing_and_refund')（矩阵仅 shop_owner 为 true）；
+  // 函数声明（hoist）确保在提前 return publish 之后仍可访问，不新增前置鉴权旁路。
+  // 所有写操作包在单个 store.mutate 且在 mutate 内 v2Guard 抛错整体回滚。
+  // 支付 Provider 用 W09 自带确定性沙盒替身（不依赖 env、不产生真实费用、不接真实收款）；
+  // 回调报文由服务端 verifyNotify 产出 verified，客户端不能直接声明 ok:true 绕过核验。
+
+  function v2W09At() {
+    return new Date(clock());
+  }
+
+  /** W09 支付 Provider：默认沙盒替身；宿主注入真实 Provider 时由领域层拒绝。 */
+  function v2W09Provider() {
+    return paymentProvider ?? v2MakeSandboxPaymentProvider();
+  }
+
+  function v2W09Limit(query) {
+    return clampInt(Number(query.get('limit')), 1, 200, 100);
+  }
+
+  /** 故障注入只在宿主显式开启 allowScenarioInjection 时生效（演示/测试环境）。 */
+  function v2W09Scenario(body, key, fallback = null) {
+    return allowScenarioInjection ? (body?.[key] ?? fallback) : fallback;
+  }
+
+  async function v2SubscriptionRoute(ctx, req, rest, method, send) {
+    const at = v2W09At();
+    const parts = rest.slice(1); // ['subscription', <section>, <id?>, <action?>]
+    const section = parts[1];
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const tenantId = ctx.tenantId;
+    const actorId = ctx.actorId;
+
+    // ---- 契约（只读）：规则版本、表、状态机、未冻结字段与如实边界 ----
+    if (parts.length === 2 && section === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const caps = typeof v2W09Provider()?.capabilities === 'function'
+        ? v2W09Provider().capabilities() : {};
+      return send(200, {
+        ...v2SubscriptionContract({
+          mode: v2W09Provider()?.id ?? 'v2_sandbox_payment',
+          acceptance: caps.acceptance ?? 'simulated_only',
+        }),
+      });
+    }
+
+    // ---- 套餐配置版本 ----
+    if (section === 'plans' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      if (method === 'GET' || method === 'HEAD') {
+        requireSession(ctx);
+        const result = await store.read(data => v2ListPlanVersions(data, tenantId, { limit: v2W09Limit(query) }));
+        return send(200, { module: 'V2-W09', testing: true, ...result });
+      }
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const body = await readJson(req);
+      const result = await store.mutate(data => v2Guard(v2UpsertPlanVersion(data, {
+        tenantId,
+        planKey: body?.plan_key,
+        displayName: body?.display_name ?? '',
+        kind: body?.kind ?? 'subscription',
+        // 沙盒剖面只接受宿主注入；未注入即「未冻结配置」，不可结账。
+        sandboxProfile: v2W09Scenario(body, 'sandbox_profile', null),
+        terms: body?.terms ?? '',
+        actorId, at,
+      })));
+      return send(201, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'plans' && parts.length === 3) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetPlanVersion(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code); // 跨租户一律 404，不泄漏存在性
+      return send(200, { module: 'V2-W09', ...result });
+    }
+
+    // ---- 订单 ----
+    if (section === 'orders' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      if (method === 'GET' || method === 'HEAD') {
+        requireSession(ctx);
+        const result = await store.read(data => v2ListSubscriptionOrders(data, tenantId, { limit: v2W09Limit(query) }));
+        return send(200, { module: 'V2-W09', testing: true, ...result });
+      }
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const body = await readJson(req);
+      const result = await store.mutate(data => v2Guard(v2CreateSubscriptionOrder(data, {
+        tenantId, planId: body?.plan_id, actorId, at,
+      })));
+      return send(201, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'orders' && parts.length === 3) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetSubscriptionOrder(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W09', ...result });
+    }
+    if (section === 'orders' && parts.length === 4 && parts[3] === 'checkout') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const result = await store.mutate(data => v2Guard(v2RequestSubscriptionCheckout(data, {
+        tenantId, orderId: parts[2], provider: v2W09Provider(), actorId, at,
+      })));
+      return send(201, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'orders' && parts.length === 4 && parts[3] === 'notify') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      // 原始回调报文 → 服务端 verifyNotify 产出 verified（客户端不能声明 ok:true 绕过）。
+      // legacy 真实支付回调的前置验签是唯一例外，本端点不复制该旁路，仍走统一主链。
+      const raw = (await readBody(req, 1024 * 1024)).toString('utf8');
+      const provider = v2W09Provider();
+      const verified = typeof provider.verifyNotify === 'function'
+        ? provider.verifyNotify({ headers: req.headers, body: raw }) : null;
+      // T13：错误回调（假签名/错金额/错币种/错配置/错归属/缺交易号/交易号复用）是
+      // **正常业务结果**，核验链已把 notify_received / notify_rejected 写进 draft，
+      // 必须落盘作 append-only 审计，不能用 v2Guard 在 mutate 内抛错整体回滚吞掉证据
+      // （store.mutate 在 mutator 抛错时不 persist）。沿用 W07 EXPORT_FAILED 范式：
+      // 先 mutate 落盘，再在 mutate 之外抛统一错误体，HTTP 状态码与错误体格式不变。
+      const result = await store.mutate(data => v2SettlePaymentNotification(data, {
+        tenantId, orderId: parts[2], verified, actorId, at,
+      }));
+      if (!result.ok) {
+        const details = { ...result };
+        delete details.ok;
+        delete details.code;
+        throw v2Fail(result.code, undefined, Object.keys(details).length ? details : undefined);
+      }
+      return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'orders' && parts.length === 4 && parts[3] === 'refund') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const body = await readJson(req).catch(() => ({}));
+      // 故障注入：可让沙盒 refund 返回未知/异常状态，验证 reconcile_required 不盲重试。
+      const provider = v2W09Provider();
+      const injectedStatus = v2W09Scenario(body, 'inject_refund_status', null);
+      const effectiveProvider = injectedStatus
+        ? { ...provider, refund: args => ({ ...provider.refund?.(args), status: String(injectedStatus) }) }
+        : provider;
+      const result = await store.mutate(data => v2Guard(v2RequestSubscriptionRefund(data, {
+        tenantId, orderId: parts[2], reason: body?.reason ?? '',
+        provider: effectiveProvider, actorId, at,
+      })));
+      return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+
+    // ---- 到期降级裁决 ----
+    if (section === 'expiry' && parts.length === 3 && parts[2] === 'evaluate') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const result = await store.mutate(data => v2Guard(v2EvaluateSubscriptionExpiry(data, {
+        tenantId, actorId, at,
+      })));
+      return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'policy' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const operation = query.get('operation') ?? '';
+      const result = await store.read(data => v2SubscriptionOperationAllowed(data, tenantId, operation, at));
+      return send(200, {
+        module: 'V2-W09', testing: true, operation,
+        allowed_operations: [...V2_EXPIRED_ALLOWED_OPERATIONS],
+        denied_operations: [...V2_EXPIRED_DENIED_OPERATIONS],
+        ...result,
+      });
+    }
+
+    // ---- 三账对账 ----
+    if (section === 'reconciliations' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD', 'POST']);
+      if (method === 'GET' || method === 'HEAD') {
+        requireSession(ctx);
+        const result = await store.read(data => v2ListReconciliations(data, tenantId, { limit: v2W09Limit(query) }));
+        return send(200, { module: 'V2-W09', testing: true, ...result });
+      }
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'billing_and_refund');
+      const result = await store.mutate(data => v2Guard(v2BuildReconciliation(data, {
+        tenantId, actorId, at,
+      })));
+      return send(201, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'reconciliations' && parts.length === 3) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetReconciliation(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W09', ...result });
+    }
+
+    // ---- 支付事件 / 权益周期（只读） ----
+    if (section === 'events' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListPaymentEvents(data, tenantId, {
+        orderId: query.get('order_id') || null, limit: v2W09Limit(query),
+      }));
+      return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+    if (section === 'entitlements' && parts.length === 2) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListEntitlements(data, tenantId, { limit: v2W09Limit(query) }));
+      return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   }
 

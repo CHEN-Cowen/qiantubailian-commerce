@@ -72,6 +72,11 @@ const TABLES = Object.freeze([
   // V2-W08：P0-05 基础文生图生产链（生产作业、生成记录、检查报告、内容产出；只增不改，
   // 冻结绑定快照；与 legacy/W01–W07 各表并存，旧数据缺表按空表补齐，不 bump schema_version）。
   'v2_production_jobs', 'v2_generation_records', 'v2_review_reports', 'v2_production_outputs',
+  // V2-W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 权益周期（套餐配置版本、订单、
+  // append-only 支付事件、权益周期、对账报告；与 legacy billing_orders/payment_events/
+  // credit_lots 及 W01–W08 各表并存，旧数据缺表按空表补齐，不 bump schema_version）。
+  'v2_plan_versions', 'v2_subscription_orders', 'v2_payment_events',
+  'v2_entitlements', 'v2_reconciliation_reports',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -103,6 +108,8 @@ const EMPTY_DATA = () => ({
   v2_content_versions: {}, v2_impact_assessments: {}, v2_export_deliveries: {},
   v2_worker_jobs: {}, v2_worker_runs: {},
   v2_production_jobs: {}, v2_generation_records: {}, v2_review_reports: {}, v2_production_outputs: {},
+  v2_plan_versions: {}, v2_subscription_orders: {}, v2_payment_events: {},
+  v2_entitlements: {}, v2_reconciliation_reports: {},
 });
 
 function normalize(raw) {

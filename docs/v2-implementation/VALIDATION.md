@@ -252,3 +252,19 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 **首跑 3 个失败的处理（非实现缺陷，未降低断言）**：① `replaceAssetVersion` 返回的文件哈希在 `version.original.sha256`；② 两次 `COST_VALUE_INVALID` 成本校验失败与 `PRODUCTION_ATTEMPT_LIMIT` 超限都不落盘，`listGenerations` 应为 3；③ `data.json` 的 `v2_generation_records` 应为 3（jobA failed 1 + jobB 1 + jobC 1）。三项均为测试断言期望值错误，修期望值并加注释说明「失败不落盘」正是期望行为；未删测试、未降关键断言、未改产品代码；复跑 11/11。
 
 **W08 未验证**：全量 `npm test` 一次性执行（沙箱限制）、浏览器走查（本包只改 `frontend/api.js` 封装，无界面改动）、真实模型/视觉质量/OCR/真实账单/真实图片文件/对象存储/CDN、真实模型调用与收费（F04/V01/V02 外部阻塞）、与 W04 账本预留/结算串联（P0-09/P0-10）、真实异步生产调度（本包为确定性同步模拟）、W03 `resolveEffective` 商品快照全链重建、三轮 Agent/局部编辑/图生图/蒙版/多图/透明背景/特定分辨率、订阅/套餐/支付核验/到期降级（P0-08）、V2 与 legacy 统一映射与生产数据迁移重跑（P0-09）、界面贯通（P0-10）、独立多写进程/进程级 kill 崩溃恢复、多进程/事务数据库并发边界。
+
+## W09 验证（2026-11-30，本地未提交）
+环境与 W08 相同：托管 `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe`（v22.22.2），临时数据目录 + `createApp` + session 注册 + CSRF + 可注入 clock + `allowScenarioInjection:true`；`createApp` 默认 `QTB_PAYMENT_PROVIDER=none → paymentProvider:null`，W09 走自带确定性沙盒 Provider（不依赖 env、不产生真实费用）；三组回归仅测试子进程内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`。**结论口径**：真实（本环境实际执行）/ 模拟（沙盒 Provider 与测试夹具）/ 未验证（外部阻塞，见下）。
+
+| 检查 | 方法 | 结果 | 口径 |
+|---|---|---|---|
+| 语法与导入 | 托管 node `node --check` 6 个改动/新增文件；`package.json` JSON.parse；`grep` 导出/分表/5 表/路由 | 全部 OK；`src/v2/subscription.mjs` 1010 行 25 个 `export`；`SUBSCRIPTION_ERROR_CATALOG` 19 码接入 `lookupErrorCode`；`store.mjs` 5 表；`api.mjs` dispatch + 17 端点；`package.json` 54 文件 | 静态检查 |
+| 领域冒烟 | 契约常量、R10 十三码 13 / W09 19 / `PAYMENT_PENDING` 202 / 未知码 500；配置版本化与未冻结恒 null；沙盒剖面 7 组合法/非法校验；订单冻结快照；结账幂等；T13 核验链 9 类拒绝 + 交易号复用；正确核验发放双单位 3 批次；重复/乱序幂等；退款反向账；三账对账；赠点/会员到期；沙盒 Provider 结构 | 全绿（详见 `.workbuddy/memory/2026-11-30.md` 10:05 与续接补记段） | 模拟 |
+| store 持久化 | `createStore({dir})` `init()` 后 `store.read` 验内存 5 表 + `schema_version=1`；`store.mutate` 触发写盘后读 `data.json` | 内存/磁盘 5 表均补齐、`schema_version` 仍 1、W08 4 表保留 | 真实（本环境） |
+| HTTP 全链路冒烟 | 临时目录 + `createApp`；contract 200 / 未认证 401 / 无 CSRF 403 / 默认配置 201 null / 沙盒配置 201 testing / 无剖面结账 409 / 沙盒结账 201 pending_payment / 假回调 401 / 错金额 422 / 正确回调 settled + grants=3 / 重复回调幂等 / 跨租户 404 / 三账对账 201 balanced / `data.json` 5 表 | 全绿；同租户 editor（升级 workspace + 邀请 + 接受 + `x-tenant-id`）创建配置/订单/对账 403、只读契约 200、forbidden details 含 `operation:'billing_and_refund'`/`v2_role:'editor'`/`mode:false` | 模拟 |
+| 正式测试 | `test/v2-p0-09.js` 14 项（领域 10 + HTTP 4）：配置版本化/未冻结/拒绝后门、订单冻结快照与任务状态分离、T13 核验链与错误回调审计落盘、双单位权益 + 赠点独立批次、退款反向账、三账对账 balanced 与差异不抹平、T15 到期降级/预留不清零/重跑幂等/策略裁决、权限/隔离/故障注入/5 表持久化 | **14/14**（首跑 10/14，修 1 个真实实现缺口 + 3 个测试夹具/脚手架/期望写错后复跑全绿）；日志 `/tmp/w09-test2.log` | 模拟（沙盒） |
+| 三组受影响回归 | 与 W08 相同文件组合与并发度 `--test-concurrency=4`，仅 G1 增 `test/v2-p0-09.js`（19+17+18 = 54 文件 = `package.json` 全量清单） | **559 项 / 558 pass / 0 fail / 1 skipped**（G1 213 / G2 159 / G3 187）；较 W08 基线 545 +14 全 pass；三组 `EXIT=0`、`not ok` 行 0、无 `hookFailed`；日志 `/tmp/w09-g{1,2,3}.log` | 真实（本环境） |
+
+**首跑 4 个失败的处理（未删除测试、未降低关键断言）**：① **失败 5 是真实实现缺口**——验签失败假回调在写任何事件前就 `return fail`，连 `notify_rejected` 审计痕迹都不留；修 `src/v2/subscription.mjs` 让假回调也落 `notify_rejected`（不记 `notify_received`、不发权益、不改订单状态），与 D57 的 HTTP 审计落盘修复配套；② 失败 4 是测试夹具错误——用已结账夹具测 provider 校验命中幂等短路，改新增 `createdFixture()`（未结账）；③ 失败 8 是期望写错——把 `entitlement_granted=false` 反而把订单从 `orders.filter(o=>o.entitlement_granted)` 检查循环排除，改拆两个独立破坏场景（订单字段破坏 / 删 grant 台账条目）；④ 失败 14 是测试脚手架——`advance(31天)` 超 `createApp` 默认 `sessionTtlMs=7天` 导致 `SESSION_INVALID 401`，`running()` 注入 `sessionTtlMs:400*DAY`（仅放宽测试会话、不改产品默认值）。复跑 14/14。
+
+**W09 未验证**：全量 `npm test` 一次性执行（沙箱限制；三组回归实为 54 文件全量清单分三组）、浏览器走查（本包只改 `frontend/api.js` 17 封装，无界面改动）、**真实支付/真实收款/真实验签与解密（B01 微信商户资质）**、**真实套餐价格/含量/有效期与上架（V03/V08 未冻结）**、真实定时清理进程（到期为显式 `at` 裁决 + 可注入 clock）、V08 取消退款/已消耗权益扣回/资产删除保留定值、与 legacy `billing_orders`/`payment_events`/`credit_lots`/`plans.mjs` 的统一映射与生产数据迁移重跑（P0-09）、界面贯通（P0-10）、独立多写进程/进程级 kill 崩溃恢复、多进程/事务数据库并发边界、生产部署/真实支付需独立授权。

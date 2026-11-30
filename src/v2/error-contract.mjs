@@ -255,6 +255,34 @@ export const PRODUCTION_ERROR_CATALOG = Object.freeze({
   PRODUCTION_OUTPUT_IMMUTABLE: Object.freeze({ status: 409, action: '内容版本不可改写；需要新资料请另建任务重新报价', retryable: false }),
 });
 
+/**
+ * W09：P0-08 订阅 / 订单 / 支付核验 / 三账对账 / 权益周期与到期降级的业务错误码（R11 / T13 / T15）。
+ * 与 R10 十三码及 W02–W08 扩展码分表登记，**不改 ERROR_CATALOG 的 R10 十三码键集合**（W01 有断言）。
+ * `PAYMENT_PENDING`（R10 已登记，202）复用不重复登记；V03/V08/B01 未冻结相关的拒绝码
+ * 一律标 retryable:false，避免客户端反复重试到真实收款通道。
+ */
+export const SUBSCRIPTION_ERROR_CATALOG = Object.freeze({
+  SUBSCRIPTION_PLAN_KEY_REQUIRED: Object.freeze({ status: 422, action: '提供套餐配置标识后重新提交', retryable: true }),
+  SUBSCRIPTION_SANDBOX_PROFILE_INVALID: Object.freeze({ status: 422, action: '沙盒剖面需完整给出金额、币种、周期与双单位权益含量；赠点数量与周期须成对提供', retryable: false }),
+  SUBSCRIPTION_PLAN_NOT_FOUND: Object.freeze({ status: 404, action: '确认套餐配置版本 ID 或返回配置列表重新选择', retryable: false }),
+  SUBSCRIPTION_PLAN_NOT_FROZEN: Object.freeze({ status: 409, action: 'V03/V08 定价与有效期未冻结，暂不可创建可购买订单；请等待产品与经营确认，不擅自上架猜测套餐', retryable: false }),
+  SUBSCRIPTION_ORDER_NOT_FOUND: Object.freeze({ status: 404, action: '确认订单 ID 或返回订单列表重新选择', retryable: false }),
+  SUBSCRIPTION_ORDER_STATE_INVALID: Object.freeze({ status: 409, action: '当前订单状态不允许该操作，请按创建→结账→回调核验→结算流程操作', retryable: false }),
+  SUBSCRIPTION_PAYMENT_PROVIDER_REQUIRED: Object.freeze({ status: 503, action: '沙盒支付 Provider 未配置，暂不开放结账与核验', retryable: false }),
+  SUBSCRIPTION_REAL_PAYMENT_NOT_VERIFIED: Object.freeze({ status: 503, action: '真实收款 Provider 未完成商户资质与独立授权，入口保持不可用', retryable: false }),
+  SUBSCRIPTION_NOTIFY_SIGNATURE_INVALID: Object.freeze({ status: 401, action: '支付通知验签或解密失败，不发放权益', retryable: false }),
+  SUBSCRIPTION_NOTIFY_ORDER_MISMATCH: Object.freeze({ status: 422, action: '回调商户订单号与本订单不一致，已记录拒绝事件且不发权益', retryable: false }),
+  SUBSCRIPTION_NOTIFY_AMOUNT_MISMATCH: Object.freeze({ status: 422, action: '回调金额与订单金额不一致，已记录拒绝事件且不发权益', retryable: false }),
+  SUBSCRIPTION_NOTIFY_CURRENCY_MISMATCH: Object.freeze({ status: 422, action: '回调币种与订单币种不一致，已记录拒绝事件且不发权益', retryable: false }),
+  SUBSCRIPTION_NOTIFY_CONFIG_MISMATCH: Object.freeze({ status: 422, action: '回调商品配置与订单冻结快照不一致，已记录拒绝事件且不发权益', retryable: false }),
+  SUBSCRIPTION_NOTIFY_TENANT_MISMATCH: Object.freeze({ status: 403, action: '回调订单归属与当前空间不一致，工作空间由服务端裁决', retryable: false }),
+  SUBSCRIPTION_NOTIFY_TRANSACTION_REQUIRED: Object.freeze({ status: 422, action: '回调缺少交易号，不发放权益；请查询订单状态等待对账', retryable: false }),
+  SUBSCRIPTION_TRANSACTION_REUSED: Object.freeze({ status: 409, action: '支付交易号已关联其他订单，不重复发放权益', retryable: false }),
+  SUBSCRIPTION_ENTITLEMENT_INVALID: Object.freeze({ status: 422, action: '冻结快照中的权益含量无效，不发放；请核对配置版本', retryable: false }),
+  SUBSCRIPTION_ENTITLEMENT_GRANT_FAILED: Object.freeze({ status: 409, action: '权益发放失败，订单保持未结算；请查询订单状态或联系支持', retryable: false }),
+  SUBSCRIPTION_RECONCILIATION_NOT_FOUND: Object.freeze({ status: 404, action: '确认对账报告 ID 或返回报告列表重新选择', retryable: false }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -273,6 +301,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(DELIVERY_ERROR_CATALOG, code)) return DELIVERY_ERROR_CATALOG[code];
   if (Object.hasOwn(WORKER_ERROR_CATALOG, code)) return WORKER_ERROR_CATALOG[code];
   if (Object.hasOwn(PRODUCTION_ERROR_CATALOG, code)) return PRODUCTION_ERROR_CATALOG[code];
+  if (Object.hasOwn(SUBSCRIPTION_ERROR_CATALOG, code)) return SUBSCRIPTION_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 
