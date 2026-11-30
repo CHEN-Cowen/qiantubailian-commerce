@@ -316,3 +316,34 @@ A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `inv
 **状态纠正（沿用 W08–W16 惯例）**：W16 已随 `466dcfb` 入库并推送；六份记录中残留的「W16 本地待提交 / 待授权」均为**撰写时状态**，恢复以 `git log` / HEAD 为准，提交后不追加未授权修复提交。W17 同理（本节撰写时本地未提交，等待新的一次逐次单独授权）。
 
 **W17 追加未验证**：读屏器实测、真机触摸、跨浏览器（本环境仅真实 Chrome `headless=new`）；`store` 跨进程一致性（W16-R1..R4 未修复）；通知渠道与批量/支付明细语义（02-PRD 未定义，未擅自编造）；V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
+
+## W18 决策登记（W16-R1..R4 `store` 跨进程一致性；2026-11-30）
+
+用户两次确认：① **起点**＝ W16-R1..R4（`store` 跨进程一致性，独立工作包）；② **架构方案 A**＝跨进程文件锁 + 锁内写前重读。方案 B（`data.json` 加 `revision` + 乐观 CAS 重放 mutator，改数据结构、重放有副作用、检查+写仍非原子）与方案 C（显式单写者约束、不修）**均不采用**。这是用户逐次确认的**架构决策**，不是 commit/push 授权。
+
+| 编号 | 决策 | 依据 / 边界 |
+|---|---|---|
+| D122 | 锁用 `mkdir` 原子创建固定名锁目录 `data.json.lock` + 目录内 `owner.json`（`pid`/`nonce`/`acquired_at`） | 不改 `data.json` 结构、不加表/字段/错误码/`V2_OPERATIONS`、不 bump `schema_version`；`ERROR_CATALOG` R10 十三码键集合不变；约 60 处 `store.mutate` 调用方零改动；`claimTask`/`claimJob` 在串行化后自然返回 `LEASE_HELD`，业务层零改动 |
+| D123 | `mutate()` 在进程内 `queue` 之后 `acquireLock()` → **锁内 `loadFromDisk({force:true})` 强制重读** → 克隆 → mutator → `assertTableKeys` → `persist` → `data = draft` → `finally releaseLock()` | 写前强制重读是**确定性**的，绝不用磁盘指纹概率性跳过（否则重新引入 lost update，违背 W16-R1 修复目标与「业务不变量必须保留」口径）；`init()` 首次建空库也纳入锁内 |
+| D124 | `read()` 加**磁盘指纹 `knownStamp`（`mtimeMs:size`）快速路径**：指纹一致用内存副本，失配才重读 | 只为避免每次读都 `readFile`+`JSON.parse`+`normalize`+全表 `assertTableKeys` 的性能塌方；只影响读已提交快照的新鲜度，**不影响写一致性**；极端情况（外部写入与本进程上次读盘同一 `mtimeMs` 且字节数相同）read 可能返回上一快照，已在代码注释与 W18-R4 登记为已知限制；C4 验证长驻进程仍能看到其他进程的已提交写入 |
+| D125 | stale 锁恢复＝`pidAlive`（`process.kill(pid,0)`，ESRCH=死 / EPERM=存在视为存活）+ nonce 复核 + `rename` 到唯一 `.retired` 名后 `rm`；补 `released:true` 兜底与「自己上次释放失败的残留锁」自清理 | X54 后补强：Windows 上目录 `rename` 可能被另一进程短暂打开 `owner.json` 阻断，须有 `rm` 兜底与显式释放标记，否则活锁；绝不误删他人活锁 |
+| D126 | 性能退化**如实登记**，不删测试、不降断言、不调大超时掩盖、不引入概率性跳过重读 | 每次 `mutate` 从原约 2 次 IO 增至约 11 次（锁目录 mkdir/写 owner/强制重读/stat/persist/stat/读 owner/rename/rm）；E03 单文件实测 **11/11 pass / 452 秒**，W17 基线约 170 秒，约 **2.6×**；这是「跨进程锁 + 写前强制重读」保证写一致性的**固有代价**，不是可顺手绕过的实现细节 |
+| D127 | W18 **不新增测试文件**、`package.json` 清单保持 60 文件 | 与 W16 一致：并发边界验证需 fork 真实独立进程共享同一 `storeDir`，属仓库外故障注入脚本 `outputs/w18-validation/`，不入库、不进测试清单；编号空缺不补造 |
+| D128 | 验证脚本断言方向相对 W16 V3/V4/V6 **反转** | W16 的 V3 期望 `lost>0`、V4 期望 sentinel 消失、V6 期望双 holder，是「证明缺陷存在」；修复后原样复跑会 `match=false`，故新写 `outputs/w18-validation/run.mjs`（复用 W16 worker 骨架）证明修复后正确性，W16 证据保留不改写 |
+
+| X 编号 | 首跑现象 | 定性 | 处理与结果 |
+|---|---|---|---|
+| X54 | W18 正式验证首跑 **9/10**，C7d `Error: worker timeout: writes`（30s），命令整体 SIGTERM | **实现缺陷**（X 系列首次不是「验证脚本断言/夹具错误」，须明确区分）：Windows 上另一进程短暂打开 `owner.json` 读取时，持锁进程的 `rename(lockDir, retired)` 失败；原 `retireLock()` 直接返回 false → 锁目录残留且 `owner.pid` 仍存活 → `acquireLock()` 的 dead/stale 判定都不成立 → 等待方永不清理 → **活锁**直至 30s 超时；C1–C7c 并发度低恰好未撞上该窗口 | **改实现 + 补回归**：`retireLock(expectedNonce)` 增 `rm` 兜底与易主复核、`releaseLock()` 增 `released:true` 兜底、`acquireLock()` 增 released 与自残留两类清理；脚本 C7d 加 `try/finally` 确保超时也 `close()` worker（消除 SIGTERM）；复跑 **10/10 / EXIT=0**，实现改动后再复跑仍 10/10 |
+
+**状态纠正（沿用 W08–W17 惯例）**：W17 已随 `c3f0a1b` 入库并推送；六份记录中残留的「W17 本地未提交 / 待授权」均为**撰写时状态**，恢复以 `git log` / HEAD 为准，提交后不追加未授权修复提交。W18 同理（本节撰写时本地待提交，等待新的一次逐次单独授权）。
+
+**W18 追加未验证**：真实生产多进程部署（多实例 + 共享存储）；`EPERM`/`EACCES`/`EBUSY`/`EAGAIN` 精确故障注入与重试时序（仅沿用既有 TRANSIENT_CODES 重试，未注入）；`writeFile`/`rename` 中途崩溃的字节级文件状态（C7c 只验证「持锁且未 persist 时崩溃」）；网络分区、时钟漂移下的租约接管；锁目录被外部进程恶意删除 / 篡改 `owner.json`；磁盘指纹极端碰撞下 read 的陈旧窗口；读屏器实测 / 真机触摸 / 跨浏览器；真实模型 / 真实支付 / 生产迁移与恢复演练（B04）；V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
+
+## W18 收口后决策补充（D129–D134，2026-11-30，以本节为准）
+- **D129 单文件 wx 锁替代锁目录**：性能剖析显示锁目录周期 40.944ms vs 单文件 10.611ms、锁内重读仅 6.477ms → 锁载体改为单文件 `data.json.lock`（`writeFile(flag:'wx')` 原子独占 + `rm` 单文件释放），**D123 锁内强制重读保持不动**；`mutate` 58.217ms → 37.680ms（ratio 2.35 → 1.41）。
+- **D130 释放失败不冒泡（X56）**：`retireLock` 中 `rm` 的任何失败均返回 false（TRANSIENT 退避重试 5 次），由 `released:true` / pid+60s stale 兜底接管；理由＝业务写入已 persist 成功，锁清理失败不能让 `mutate` 的 `finally` 抛错把请求变成 500。触发源为环境 safe-delete shim 并发 guard `mkdir ENOENT`，但冒泡成 500 是**实现缺陷**。
+- **D131 锁竞争 IO 削减**：`releaseLock` 把已读 owner 传入 `retireLock(expectedNonce, preOwner)` 省一次 `readFile`；`acquireLock` 前 100ms 不读 owner、只重试 wx + 退避上限 25ms→8ms，持续存在才做 stale 检查。stale 判定阈值与 X54 兜底逻辑完全不变。
+- **D132 read 快速路径陈旧读修复**：`loadFromDisk` 默认分支指纹失配重读后同步 `data = structuredClone(parsed)`；`force=true` 分支不同步 data（保护 W07 回滚语义）并去掉冗余 `diskStamp()`。D124 快速路径设计本身不变。
+- **D133 X55 定性**：单文件锁正式并发首跑 9/10（C7c `stale_lock_left_behind=false`）＝**验证脚本夹具仍假设目录锁**（`run.mjs:485` 读 `data.json.lock/owner.json`），属夹具/断言错误、非实现缺陷；只修夹具（读单文件内容 + 目录锁回退、断言强度不变），**实现零改动**，复跑 10/10。
+- **D134 性能削减空间结论与全量波动登记**：shim 把 `unlink`/`rmdir`/`rm` 全包装、最快 `rmdir` 仅省约 3.4ms/次（<9%），进一步优化需调整 D123/D124（用户本轮授权**明确保留**、须再单独确认）→ 不再擅自改动。全量收敛 `5 fail → 2 fail → 1 fail → 0 fail`（末次 `612/611 pass/0 fail/522.6s`），**311 非确定性波动**如实登记，不宣称稳定零退化、不宣称性能零退化（约 2.05×）。
+- **状态纠正（沿用 W08–W18 惯例）**：前文 D122–D128 / X54 描述的是**目录锁首版**实现与撰写时状态，仍为有效历史决策；最终实现口径以 D129–D134 与 VALIDATION.md W18 节为准。W18 本地收口、未提交，等待新的一次逐次单独授权。

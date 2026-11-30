@@ -485,3 +485,37 @@ NOT_OK=0     HOOK_FAILED=0
 - **首跑走查 21/22 → X53（走查断言错配，实现零改动）→ 复跑 22/22**；末次复跑加 `scrollIntoView` 截图定位仍 22/22。
 - **无恒真断言自检**：新增测试与走查全部为具体数字/数组/字符串逐项比对（5/8 事件数、字段四元组 deepEqual、标签计数 3/1/1、403 code/operation、token 泄漏=false），无 `assert.ok(true)` 类空断言；`X52`/`X53` 修的均为断言/夹具且断言强度不降反升。
 - **未验证 / 不宣称**：读屏器实测、真机触摸、跨浏览器（本环境仅真实 Chrome headless）；`store` 跨进程一致性（W16-R1..R4 未修复）；通知/批量/支付明细语义未定义未实现。**不宣称** W14-R2/W15-R3 完全解除、R12 全部完成、P0 出口可达或可生产上线；`rehearsal:true` / `real_money:false` / `production_data_touched:false` / `p0_exit_reachable:false`。
+
+## W18 验证：W16-R1..R4「`store` 跨进程一致性」独立工作包（2026-11-30，本地收口、未提交）
+
+> 本节为 W18 最终验证记录；上文 W17 节末「`store` 跨进程一致性（W16-R1..R4 未修复）」为撰写时状态，以本节为准。
+
+### 实现（唯一文件 `src/store.mjs`）
+- 方案 A：跨进程 advisory **单文件 wx 锁**（`data.json.lock`，`writeFile(flag:'wx')` 原子独占创建，锁文件内 `pid/nonce/acquired_at`）+ 锁内 `loadFromDisk({force:true})` 写前强制重读 + `read()` 磁盘指纹（`mtimeMs:size`）快速路径 + stale 锁恢复兜底。
+- 首版为「锁目录 `data.json.lock/` + `owner.json` + rename 目录 + 递归 rm」；仓库外性能剖析实测目录锁周期 **40.944ms** vs 单文件锁周期 **10.611ms**、锁内 `readFile+JSON.parse` 仅 **6.477ms** → 按用户选定「继续优化实现(推荐)」改单文件 wx 锁，**`loadFromDisk({force:true})` 锁内强制重读完全未改**（D123 不动）。
+- **X54 全套兜底保留**：nonce 复核、`released:true` 显式释放标记、自己上次释放失败残留自清理、`pidAlive`（EPERM 视为存活）+ 60s stale 兜底、EISDIR 旧目录递归清理、2s 半创建宽限。**X56**：`retireLock` 删除失败一律不冒泡（返回 false 走既有兜底），避免环境 safe-delete shim 并发 guard 偶发 ENOENT 把已 persist 成功的写入变成 HTTP 500。
+- **顺带修复**：`loadFromDisk` 默认分支指纹失配重读后同步 `data = structuredClone(parsed)`，消除长驻进程连续第二次 `read()` 起返回陈旧快照的缺陷；`force=true` 分支不同步 data（保护 W07「mutator 抛错整体回滚」语义）并去掉冗余 `diskStamp()` stat。
+- 红线复核：`ERROR_CATALOG` 十三码键集合不变（ESM import 精确复核 `Object.keys(...).length = 13`、`PAYMENT_PENDING` 202）、`package.json` 仍 **60 文件**末位 `test/v2-p0-17.js`、`schema_version` 仍 1、`normalize()`/`assertTableKeys()` 未改、无新增端点/表/错误码/`V2_OPERATIONS`/`STATIC_FILES`、约 60 处 `store.mutate` 调用方零改动、不新增测试文件、`node --check src/store.mjs` OK、`runtime/` 无锁残留。
+
+### 验证证据
+- **真实多进程故障注入（仓库外 `outputs/w18-validation/run.mjs`）**：目录锁版 10/10（`concurrency-w18-dirlock.json`）→ 单文件锁首跑 **9/10 = X55 夹具错误**（`run.mjs:485` 仍从 `data.json.lock/owner.json` 读 owner，单文件锁下必然读不到；实现行为 7/8 条件全 true）→ 只修夹具（读单文件内容 + 目录锁回退，断言强度不变）、**实现零改动** → 复跑 **10/10**；X56 修复 + 锁竞争 IO 优化后再次复跑 **10/10 / EXIT=0 / 27 个 distinct worker pid**，C1–C7d 全 `match=true`，重点 C7c（持锁 SIGKILL stale 锁恢复，读到 owner pid=已死进程、8 项条件全 true）与 C7d（3 轮×2 进程×15 次交错 90/90）未回归。`rehearsal:true` / `real_money:false` / `production_data_touched:false` / `p0_exit_reachable:false` / `repo_code_changed:true`。
+- **快速冒烟 `quick.mjs`**：两独立 pid 各 12 次并发 mutate → `persisted_rows=24 / lost=0 / seqs_complete=true / schema_version=1 / 无锁残留`，多次复跑一致。
+- **性能剖析（仓库外、不入库）**：`profile-before.json` 目录锁版 `mutate 58.217ms` vs W17 `24.773ms`（2.35×）；`profile.json` 单文件锁首版 `37.680ms` vs `26.676ms`（1.41×）；`profile-final.json` X56+竞争优化后 `38.511ms` vs `25.575ms`（1.51×，单进程无竞争、并发优化收益不体现在剖析里）。shim 实测 `rm 10.682 / unlink 9.029 / rmdir 7.274 / rename 11.622 ms`，且 `unlink`/`rmdir`/`rm` **全被 shim 包装**（`checkBulkDeleteGuard` 在 `tryTrash` 内）→ 进一步削减空间 <9%。
+- **单文件复跑（原 5 个失败项）**：`test/m05.js` **22/22 / 157.7s**、`test/r02.js` **5/5 / 58.4s**、`test/r05.js` **7/7 / 37.3s**，均 `PIPE_EXIT=0`；对照目录锁版 m05 >400s 看门狗截断、r02 141s 且 311 稳定失败、r05 107s。
+- **一次性全量 60 文件（`--test-concurrency=4`、内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000` + `timeout 1800`）**：
+  | 轮次 | 日志 | 结果 | 耗时 |
+  |---|---|---|---|
+  | W17 基线 | `/tmp/w17-full.log` | `612 / 611 pass / 0 fail / 1 skipped` | 255133.6ms |
+  | 目录锁版 | `/tmp/w18-full.log` | `606 pass / 5 fail / 1 skipped`（183/190/191/311/329） | 1355936.8ms |
+  | 单文件锁首版 | `/tmp/w18-full-opt.log` | `609 pass / 2 fail / 1 skipped`（88、311） | 557242.5ms |
+  | X56 修复后 | `/tmp/w18-full-final.log` | `610 pass / 1 fail / 1 skipped`（311） | 560733.3ms |
+  | X56 修复后原样重跑 | `/tmp/w18-full-final3.log` | **`612 / 611 pass / 0 fail / 1 skipped / PIPE_EXIT=0`**、**`311 ok`**、`NOT_OK_COUNT=0`、`HOOK_FAILED_COUNT=0` | 522588.5ms |
+  - 另有一次前台重跑跑到 376 项时 `0 not ok` 且 `311 ok`，被工具 600s SIGTERM 中断（`/tmp/w18-full-final2.log`），**无完整 summary、不计入结论**。
+  - **C8 判定**：已取得**一次完整 `0 fail`**（测试项 612 不变、skipped 仍 1、无 cancelled、无 hookFailed），满足「一次性全量 60 文件 0 fail」；未删测试、未降关键断言、未调大任何超时、未快照掩盖失败、未改断言方向。
+- **首跑失败定性**：X54（目录锁 `rename` 失败致活锁，**实现缺陷**，已修 + 补回归）；X55（验证夹具仍假设目录锁，**夹具/断言错误**，实现零改动）；X56（释放失败冒泡成 500，**实现缺陷**，已修 + 全量复跑验证 88 恢复 ok）。X52/X53（W17）与本包同类纪律沿用。
+
+### 未验证 / 不宣称
+- **311 在 `--test-concurrency=4` 下非确定性**（完整全量 1 次失败、1 次通过；中途证据 1 次通过）→ 属并发时序波动，**不宣称「稳定零退化」**；环境 safe-delete shim 全局 guard 争用是本环境特有放大因素，其它环境未验证。
+- 全量耗时 **522.6s vs W17 255.1s（约 2.05×）**，写路径性能退化**仍存在**，不宣称性能零退化；`read()` 指纹极端碰撞下陈旧窗口仍为已知限制（写一致性不受影响）。
+- 真实生产多进程部署（多实例 + 共享存储）、`EPERM`/`EACCES`/`EBUSY`/`EAGAIN` 精确故障注入与重试时序、`writeFile`/`rename` 中途崩溃字节级状态、网络分区与时钟漂移下租约接管、锁文件被外部恶意删除 / 篡改 owner 内容、读屏器 / 真机 / 跨浏览器、真实模型 / 真实支付 / 生产迁移与恢复演练（B04）均未验证。
+- **不宣称** W12-R2 完全解除、多进程部署已可生产上线、P0 出口可达；V01–V08 / B01–B04 全未解除，`p0_exit_reachable:false` 不变。

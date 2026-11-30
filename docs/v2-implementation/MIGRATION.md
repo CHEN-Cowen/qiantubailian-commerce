@@ -204,3 +204,14 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - **回退步骤**：`git checkout -- src/v2/identity.mjs frontend/v2.html frontend/v2-members.js frontend/v2-console.css package.json` + 删除 `test/v2-p0-17.js` + 清单回 59 即可；前端回退为纯代码回退，**不需要任何数据回退**；仓库外 `outputs/w17-validation/` 证据与脚本删除即可。
 - **契约兼容**：`STATIC_FILES`（无新增前端文件）/ `/readyz` / `continuityContract()` 页面清单（仍 8 页、`members_billing` implemented）/ R10 十三码 / `schema_version` 全部不变；一次性全量 60 文件 **612 项 / 611 pass / 0 fail / 1 skipped** 验证零退化。
 - **未执行项不变**：生产数据迁移 / 删除 / 重写、真实灰度切换、生产监控与备份恢复演练、真实支付 / 真实套餐上架（B01/V03/V08）、`store` 跨进程一致性修复（W16-R1..R4）均属 **B04 / 未冻结 V/A 未授权项**。W17 **不得**冒充「生产上线切片」或「并发边界修复」。
+
+## W18（`store` 跨进程一致性；唯一实现文件 `src/store.mjs`）
+
+- **零数据迁移**：`data.json` 顶层键集合与 `schema_version`（仍 1）**完全不变**；W18 新增的 `data.json.lock/` 锁目录与 `data.json.lock.retired.*` 是**运行时临时产物**（每次写创建、释放时删除），不是持久化业务数据、不写入 `data.json`、不进备份索引。**W18 不迁移 / 不删除 / 不重写任何生产数据，未触碰 `runtime/data.json`**。
+- **回退步骤**：`git checkout -- src/store.mjs` 即可（单文件纯代码回退），**不需要任何数据回退**；若服务正在运行，先停服、`drain()` 后回退，避免残留锁目录。仓库外 `outputs/w18-validation/`（脚本 + `concurrency-w18.json` + `c3|c5|c6-data.json`）删除即可，不入库。回退后 `store` 恢复 W17 语义（单进程内存副本 + 进程内 queue），已有 `data.json` 结构完全兼容、无需转换。
+- **API 兼容**：`createStore()` 对外方法 `init / read / mutate / drain / putBlob / readBlob` 的签名与返回语义不变（仅 `read` 在高并发跨进程下改为读已提交快照、`mutate` 写前强制重读）；约 60 处 `store.mutate` 调用方与 `async-worker.mjs` 的 `claimJob`/`commitJob` 零改动；不新增端点/表/错误码/`V2_OPERATIONS`，`ERROR_CATALOG` R10 十三码键集合不变。
+- **契约兼容**：`STATIC_FILES` / `/readyz` / `continuityContract()` 页面清单（仍 8 页）/ `package.json` 测试清单（仍 60 文件）全部不变；`schema_version` 不 bump，`normalize()` 缺表补齐逻辑未改。
+- **部署与运维注意（如实登记）**：① 锁目录位于 `storeDir` 下，多实例若共享同一目录才生效；不同 `storeDir` 之间不互斥（符合原隔离语义）。② 运维清理 `storeDir` 时须避开正在写入的 `data.json.lock*`（W18 验证脚本用 `os.tmpdir()` 独立目录并在结束后整体删除，未触碰生产目录）。③ 写路径 IO 从约 2 次增至约 11 次，E03 单文件耗时约 2.6×，属正确性代价，未经性能基准优化，不得冒充「无性能影响」。④ 锁是本机 advisory lock，**不解决**网络分区 / 共享文件系统语义差异 / 真实生产多进程部署。
+- **未执行项不变**：生产数据迁移 / 删除 / 重写、真实灰度切换、生产监控与备份恢复演练、真实支付 / 真实套餐上架（B01/V03/V08）、真实生产多进程部署验证（W18-R1）均属 **B04 / 未授权项**。W18 **不得**冒充「生产上线切片」「多进程部署已可生产」或「W12-R2 完全解除」。
+
+**W18 收口后口径纠正（以本段为准）**：本文件 W18 节中 `data.json.lock/` **锁目录** / `owner.json` / `data.json.lock.retired.*` / 「写路径 IO 约 11 次、E03 约 2.6×」均为**目录锁首版**撰写时状态。最终实现为**单文件 `data.json.lock`**（`writeFile(flag:'wx')` 原子独占创建，锁文件内容即 `pid/nonce/acquired_at`；释放用 `rm` 单文件、`recursive:true` 仅兼容清理首版遗留目录），无 `owner.json` 子文件、无 retired 目录改名。运行时临时产物仍**不写入 `data.json`、不进备份索引、不是持久化业务数据**；零数据迁移、`schema_version` 仍 1、`git checkout -- src/store.mjs` 单文件纯代码回退（不需要数据回退）均不变。性能口径更新为：单进程 mutate `38.511ms` vs W17 `25.575ms`（1.51×）、一次性全量 `522.6s` vs W17 `255.1s`（约 2.05×），**性能退化仍存在**。X56 后释放失败不冒泡（走 `released:true` / pid+60s stale 兜底）；锁是本机 advisory lock，不解决网络分区 / 共享文件系统语义差异 / 真实生产多进程部署。未执行项（B04 等）不变。

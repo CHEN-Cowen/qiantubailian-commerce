@@ -1,12 +1,18 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { access, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile, rename, rm, stat } from 'node:fs/promises';
 
 /**
  * M03 持久化：原生 JSON 文件 + 文件体（blob）目录，零依赖。
  * - 读操作返回结构化克隆，调用方无法绕过 store 修改内存数据。
- * - 写操作串行化并在临时文件上原子替换，避免部分写入。
+ * - 写操作进程内串行化，并额外用跨进程独占锁文件（writeFile wx 原子创建）互斥；
+ *   锁内写前重读磁盘，避免长驻进程用陈旧内存副本覆盖其他进程已提交的数据
+ *   （W18 / W16-R1..R4）。
+ * - 写盘在临时文件上原子替换，避免部分写入；读操作读已提交快照（磁盘指纹快速路径，
+ *   指纹失配时重读并同步进程内副本）。
  * - 写失败时内存与磁盘都保持上一个已提交状态。
+ * - 锁是本机 advisory lock：解决同机多进程 lost update / 双 lease holder，
+ *   不解决网络分区或共享文件系统语义差异（如实记未验证）。
  */
 const TABLES = Object.freeze([
   'projects', 'assets', 'truth_versions', 'brand_kits', 'brand_kit_versions', 'specs',
@@ -30,7 +36,7 @@ const TABLES = Object.freeze([
   'accounts', 'tenants', 'sessions', 'auth_throttle',
   // R03：成品额度批次与按任务预留记录（旧数据缺表时按空表迁移，并在首次访问时补一个遗留批次）
   'credit_lots', 'credit_reservations',
-  // E01：SKU 档案版本（差异属性与包装包含物，只增不改；旧数据缺表时按空表迁移）
+  // E01：SKU 档案版本（差异属性与包装包含物，只增不改；旧数据按空表迁移）
   'sku_profiles',
   // E02：图片版本依赖记录与导出渠道标签（只增不改 / 更新保留历史；旧数据按空表迁移）
   'image_dependencies', 'export_channels',
@@ -178,6 +184,215 @@ export function createStore({ dir } = {}) {
    */
   const TRANSIENT_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOENT', 'EAGAIN']);
 
+  // ---- W18：磁盘指纹（read 快速路径） ----
+  // 单进程内 persist 后 knownStamp 与磁盘一致，read 可直接用内存副本（避免每次
+  // 请求都 readFile + JSON.parse + normalize + 全表 assertTableKeys）。
+  // 其他进程写入会改变 mtimeMs/size，使指纹失配并触发重读。
+  // 已知限制：若外部写入与本进程上次读盘恰好同一 mtimeMs 且字节数相同，
+  // read 可能返回上一快照（写一致性不受影响，mutate 强制重读）。
+  let knownStamp = null;
+  async function diskStamp() {
+    try {
+      const st = await stat(dataFile);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- W18：跨进程独占锁（advisory lock，单文件 wx） ----
+  // 用 writeFile(flag:'wx') 原子独占创建固定名单锁文件：同一时刻只有一个进程能成功。
+  // 锁文件内容即持有者信息（pid / nonce / acquired_at），一次写入完成，无 owner.json 子文件。
+  // 相比首版「锁目录 + owner.json + rename 目录 + 递归 rm」，单次 mutate 省掉约 30ms fs IO
+  // （见 outputs/w18-validation/profile.json），且不改变锁内写前强制重读的一致性语义。
+  // 锁只覆盖本机同一 storeDir 的多个进程；不解决网络分区或共享文件系统语义差异。
+  const lockFile = path.join(base, 'data.json.lock');
+  const lockNonce = `${process.pid}.${randomBytes(8).toString('hex')}`;
+  const LOCK_ACQUIRE_TIMEOUT_MS = 30_000;
+  const LOCK_HELD_STALE_MS = 60_000; // pid 仍存活时的兜底上限，远超任何正常 mutate
+  const LOCK_HALF_CREATED_MS = 2_000; // wx 创建后内容未写完 / 半写非法 JSON 的宽限期
+
+  /**
+   * 三态返回：owner 对象 = 正常持有；null = 锁文件不存在 / 空文件 / 半写非法 JSON /
+   * W18 首版遗留的同名锁目录（无有效持有者）；undefined = 读取失败、状态未知 ——
+   * 此时禁止清理，避免误删活锁。单文件 wx 一次写入完整 JSON，半创建窗口仅在
+   * 进程于创建与写入之间被 SIGKILL 时出现。
+   */
+  async function readLockOwner() {
+    let raw;
+    try {
+      raw = await readFile(lockFile, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
+      return undefined;
+    }
+    if (raw.trim() === '') return null;
+    try {
+      const owner = JSON.parse(raw);
+      return owner && typeof owner === 'object' && !Array.isArray(owner) ? owner : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function pidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      // EPERM 表示进程存在但无权限查询：仍视为存活，绝不清理活锁
+      return error.code !== 'ESRCH';
+    }
+  }
+
+  /**
+   * 释放/清理单文件锁：删前复核 nonce（防误删易主后的新锁），然后 rm 单文件。
+   * Windows 上另一进程短暂打开锁文件读取时 rm 可能返回 EPERM/EBUSY，按
+   * TRANSIENT_CODES 退避重试；仍失败则返回 false，由 releaseLock 写 released:true
+   * 或 acquire 的 pid/60s stale 兜底。
+   * preOwner 由 releaseLock 传入已读过的 owner，避免同一次释放重复 readFile。
+   * expectedNonce 传 null 表示「半创建空文件 / 非法 JSON / 旧目录残留」，复核要求仍无 owner。
+   * recursive:true 仅用于兼容清理 W18 首版遗留的 data.json.lock/ 目录。
+   *
+   * X56：删除失败一律不冒泡 —— 业务写入已 persist 成功，一次锁清理失败绝不能
+   * 让 mutate 的 finally 抛错把请求变成 500。
+   */
+  async function retireLock(expectedNonce, preOwner = undefined) {
+    let current = preOwner === undefined ? await readLockOwner() : preOwner;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (attempt > 0) current = await readLockOwner();
+      const unchanged = expectedNonce
+        ? Boolean(current && current.nonce === expectedNonce)
+        : current === null;
+      if (!unchanged) return false; // 锁已易主或已写入有效 owner，绝不误删
+      try {
+        await rm(lockFile, { recursive: true, force: true });
+        return true;
+      } catch (error) {
+        // 任何删除失败都不抛给调用方：返回 false 让既有兜底接管。
+        if (TRANSIENT_CODES.has(error.code) || error.code === 'ENOTEMPTY') {
+          await sleep(15 * (attempt + 1));
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function acquireLock() {
+    const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+    // 正常竞争下锁只短暂存在（一次 mutate 约几十 ms）：这段窗口内不读 owner、
+    // 不做 stat，只重试 wx + 更短退避，避免等待者与持锁者的 rm 争用文件句柄
+    // （也减少环境 safe-delete guard 的并发触发）。持续存在才进入 stale 检查。
+    const ownerCheckAfter = Date.now() + 100;
+    let attempt = 0;
+    for (;;) {
+      try {
+        // wx = O_CREAT|O_EXCL：原子独占创建并一次写入完整持有者信息。
+        await writeFile(lockFile, JSON.stringify({
+          pid: process.pid, nonce: lockNonce, acquired_at: Date.now(),
+        }), { flag: 'wx' });
+        return;
+      } catch (error) {
+        // EISDIR = W18 首版遗留的同名锁目录，交由下方 owner===null 分支递归清理。
+        if (error.code !== 'EEXIST' && error.code !== 'EISDIR'
+          && !TRANSIENT_CODES.has(error.code)) throw error;
+      }
+
+      if (Date.now() < ownerCheckAfter) {
+        // 短时竞争：不读锁文件，直接退避重试 wx。
+        await sleep(Math.min(8, 1 + (attempt += 1)));
+        continue;
+      }
+
+      // 锁持续存在：仅在「自己上次释放失败的残留 / 持有者已显式标记释放 /
+      // 持有者已死 / 超时兜底 / 半创建或旧目录残留」时清理，绝不误删他人活锁。
+      const owner = await readLockOwner();
+      if (owner && owner.nonce === lockNonce) {
+        // 自己上次释放失败的残留锁：自己知道已释放，直接清理，避免自锁。
+        await retireLock(lockNonce);
+      } else if (owner && owner.released === true) {
+        const current = await readLockOwner();
+        if (current && current.nonce === owner.nonce && current.released === true) {
+          await retireLock(owner.nonce);
+        }
+      } else if (owner) {
+        const dead = !pidAlive(owner.pid);
+        const stale = Number.isFinite(owner.acquired_at)
+          && Date.now() - owner.acquired_at > LOCK_HELD_STALE_MS;
+        if (dead || stale) {
+          const current = await readLockOwner();
+          if (current && current.nonce === owner.nonce && current.pid === owner.pid) {
+            await retireLock(owner.nonce);
+          }
+        }
+      } else if (owner === null) {
+        const info = await stat(lockFile).catch(() => null);
+        if (info?.isDirectory()) {
+          // W18 首版目录锁残留：wx 无法覆盖目录，且无合法 owner，直接递归清理。
+          await rm(lockFile, { recursive: true, force: true }).catch(() => {});
+        } else if (info && Date.now() - info.mtimeMs > LOCK_HALF_CREATED_MS) {
+          // 半创建空文件 / 半写非法 JSON：宽限后清理，避免误删正在写的进程。
+          await retireLock(null);
+        }
+      }
+
+      if (Date.now() >= deadline) throw new Error('存储锁获取超时');
+      await sleep(Math.min(8, 1 + (attempt += 1)));
+    }
+  }
+
+  async function releaseLock() {
+    const owner = await readLockOwner();
+    if (!owner || owner.nonce !== lockNonce) return; // 不是自己的锁，绝不误删
+    const ok = await retireLock(lockNonce, owner); // 复用已读 owner，省一次 readFile
+    if (!ok) {
+      // 兜底：删除失败时显式标记已释放，让后续 acquire 按 released 清理，避免活锁。
+      // 只有 nonce 仍匹配才覆盖写自己的锁文件，绝不覆盖易主后的新 owner。
+      try {
+        const current = await readLockOwner();
+        if (current && current.nonce === lockNonce) {
+          await writeFile(lockFile, JSON.stringify({
+            ...current, released: true, released_at: Date.now(),
+          }), 'utf8');
+        }
+      } catch { /* 忽略：acquire 的 60s 兜底仍会处理 */ }
+    }
+  }
+
+  /**
+   * 读磁盘最新已提交快照。force=true 用于 mutate（锁内写前强制重读，保证写一致性）：
+   * 既不读磁盘指纹也不改进程内 data，mutator 抛错时的整体回滚语义（W07）不受影响。
+   * 默认用于 read：磁盘指纹未变时直接用进程内副本；指纹失配则重读并同步
+   * knownStamp 与 data，避免下一次 read 命中快速路径返回本进程上次提交的陈旧副本。
+   * data.json 不存在时回退到进程内副本（init 首次会建空库）。
+   */
+  async function loadFromDisk({ force = false } = {}) {
+    if (!force && data) {
+      const stamp = await diskStamp();
+      if (stamp && stamp === knownStamp) return structuredClone(data);
+    }
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        const parsed = normalize(JSON.parse(await readFile(dataFile, 'utf8')));
+        if (!force) {
+          knownStamp = await diskStamp();
+          data = structuredClone(parsed); // 与 reader 拿到的 parsed 隔离
+        }
+        return parsed;
+      } catch (error) {
+        if (error.code === 'ENOENT') return structuredClone(data);
+        if (!TRANSIENT_CODES.has(error.code)) throw new Error('存储文件读取失败');
+        lastError = error;
+        await sleep(15 * (attempt + 1));
+      }
+    }
+    throw lastError;
+  }
+
   async function persist(snapshot) {
     const payload = `${JSON.stringify(snapshot, null, 2)}\n`;
     const temporary = `${dataFile}.${tempTag}.${tempCounter += 1}.tmp`;
@@ -186,6 +401,7 @@ export function createStore({ dir } = {}) {
       try {
         await writeFile(temporary, payload, 'utf8');
         await rename(temporary, dataFile);
+        knownStamp = await diskStamp();
         return;
       } catch (error) {
         lastError = error;
@@ -202,12 +418,18 @@ export function createStore({ dir } = {}) {
     if (initializing) return initializing;
     initializing = (async () => {
       await mkdir(blobDir, { recursive: true });
+      await acquireLock();
       try {
-        data = normalize(JSON.parse(await readFile(dataFile, 'utf8')));
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw new Error('存储文件读取失败');
-        data = EMPTY_DATA();
-        await persist(data);
+        try {
+          data = normalize(JSON.parse(await readFile(dataFile, 'utf8')));
+          knownStamp = await diskStamp();
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw new Error('存储文件读取失败');
+          data = EMPTY_DATA();
+          await persist(data);
+        }
+      } finally {
+        await releaseLock();
       }
     })();
     try {
@@ -223,7 +445,10 @@ export function createStore({ dir } = {}) {
     async read(reader) {
       await init();
       await queue;
-      return reader(structuredClone(data));
+      // W18：读已提交快照。磁盘指纹未变时用进程内副本（避免每次读全量解析），
+      // 其他进程写入改变指纹则触发重读 —— 长驻进程不再返回陈旧内存副本。
+      // 写一致性由 mutate 的 force 重读保证，不依赖此快速路径。
+      return reader(await loadFromDisk());
     },
     /**
      * 等待所有排队中的写入完成。
@@ -237,12 +462,20 @@ export function createStore({ dir } = {}) {
     async mutate(mutator) {
       await init();
       const run = queue.then(async () => {
-        const draft = structuredClone(data);
-        const result = await mutator(draft);
-        assertTableKeys(draft);
-        await persist(draft);
-        data = draft;
-        return result;
+        await acquireLock();
+        try {
+          // W18：锁内写前重读磁盘，避免用陈旧内存副本全量覆盖其他进程的已提交数据。
+          // loadFromDisk() 返回从磁盘解析出的全新对象（快速路径/ENOENT 回退时本身也是 clone），
+          // 不与进程内 data 共享，无需再次 structuredClone；force=true 保证写前强制重读。
+          const draft = await loadFromDisk({ force: true });
+          const result = await mutator(draft);
+          assertTableKeys(draft);
+          await persist(draft);
+          data = draft;
+          return result;
+        } finally {
+          await releaseLock();
+        }
       });
       queue = run.then(() => undefined, () => undefined);
       return run;
