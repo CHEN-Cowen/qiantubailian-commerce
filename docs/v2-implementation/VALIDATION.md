@@ -448,3 +448,23 @@ NOT_OK=0     HOOK_FAILED=0
 - **沿用全部既有未验证项**：独立多写进程/进程级崩溃恢复/多进程事务并发边界（W12-R2；一次性全量是单进程 `--test-concurrency=4`，不等于并发边界验收）；真实模型/真实支付/真实账单/生产迁移与恢复演练；V01–V08/B01–B04 全未解除。
 - **沙盒口径**：余额为内部演示点数（`testing:true`）、套餐价格/含量/有效期仍 V03/V08 未冻结，`real_money:false` / `production_data_touched:false` / `rehearsal:true`。
 - **不宣称**：不宣称新增了后端能力；不宣称 P0 出口可达；不宣称可生产上线；不宣称 W14-R1 已全部解除（只补 UI 入口，通知仍缺）。
+
+## W16 验证（W12-R2 / T11 进程级并发边界验证；2026-11-30，仓库零实现改动）
+
+- **验证包（仓库外、不入库）**：`outputs/w16-validation/` 共 7 个文件——`run.mjs`（orchestrator）、`worker.mjs`（通用子进程 executor）、`concurrency.json`（复跑证据）、`first-run.json`（首跑证据）、`v3-data.json` / `v5-data.json` / `v6-data.json`（落盘快照）。托管 Node **v22.22.2-6**；真实 fork 出 **14 个独立 pid** 子进程（首跑 orchestrator pid 4440、复跑 5116）；故障注入只写 `os.tmpdir()` 临时 `storeDir` 的 `catalog_events` 标记行，运行后删除，**不触碰 `runtime/data.json`**。
+- **首跑 5/6** → V6 `match=false`（`inconclusive_recheck_script`）→ **X51 定性为验证脚本断言错误、非实现缺陷** → 只修断言、**实现零改动** → **复跑 6/6 / EXIT=0**。
+- **逐项实测（复跑）**：
+
+| 项 | 场景 | 实测数字 | match / verdict |
+|---|---|---|---|
+| V1 | 两个独立 Node 进程共享同一 `data.json` | worker pid 17464 / 8480，均 ≠ orchestrator 5116 | true / `verified_real_multi_process` |
+| V2 | 单进程内 `Promise.all` 12 个 `store.mutate` | 自报 12、落盘 **12 条**、seq 0..11 完整、166ms | true / `guaranteed_in_single_process` |
+| V3 | 两进程各 12 次并发 mutate | 各自报 12、期望 24、**落盘 12 条（全属 pid 16708）**、**lost=12**、写窗口重叠 220ms | true / `not_guaranteed_lost_update` |
+| V4 | 长驻进程陈旧内存覆盖 | sentinel before=**true** / after=**false**、最终仅剩 `w16:stale:p1` | true / `not_guaranteed_stale_memory_overwrite` |
+| V5 | 顺序跨进程 T11 全链（A 崩溃→B 接管→C 迟到写→D 结算） | 六项条件全 true：A token=1 落盘；B `takeover=true`/token=2/数据不丢；C `FENCING_TOKEN_REJECTED` expected=2/received=1/consumed=0；D `succeeded` / cp consumed=9 / hd=1 / capture 3 / item_settled 3 | true / `guaranteed_under_sequential_process_restart` |
+| V6 | 并发 claim 同一任务 + 各自结算同一 item | 十项条件全 true：双 `ok:true`/`fencing_token:1`、写窗口均重叠、落盘单 lease `wA`/token=1、单 claim 事件、两进程各 `applied:true`、capture 1 / item_settled 1、被结算账本 hd consumed=1=credits、另一账本 cp consumed=0 | true / `not_guaranteed_concurrent_claim_race` |
+
+- **无恒真断言自检**：6 项 `match` 全部由具体数字逐项比对得出（V3 `lost>0`、V4 `sentinel_after===false`、V5 六个数字条件、V6 十个数字条件），无 `check(...,true)` 类空断言；`first-run.json` + `assertion_fixes:[X51]` 可复查。
+- **仓库零改动核对（实测）**：`git status -sb` 仅 `?? audit-report/`、`?? audit-work/`；`git diff --stat` 空；`git diff --cached --name-only` 空；HEAD 仍 `91a450c7fcb1415ba41949783117913b7d477f50`。**W16 未改动任何实现/测试/依赖，未新增测试文件，不改 `package.json` 测试清单（仍 59 文件）**，因此**无需重跑一次性全量**（零实现改动）。
+- **结论**：T11 领域规则在「单进程内」与「顺序跨进程 + 每进程重启重读磁盘」下成立；`src/store.mjs` 的跨进程一致性**不保证**，根因是 `init()` 一次性读盘 + 全量覆盖式 `persist` + 无跨进程互斥/CAS。按预定策略**不擅自大改核心存储**，如实记未通过 / 未修复并登记 W16-R1..R4。
+- **未验证 / 不宣称**：真实生产多进程部署、`writeFile/rename` 中途崩溃、EPERM/EACCES/EBUSY/EAGAIN 重试与跨进程交错、`async-worker.mjs` `claimJob` 并发竞态、`putBlob` 竞态、网络分区与时钟漂移、读屏器/真机/跨浏览器、真实模型/真实支付/生产迁移与恢复演练；单进程一次性全量 608 项**不是**并发边界证据。**不宣称**修复跨进程一致性、不宣称多进程部署安全、不宣称 W12-R2 解除、不宣称 P0 出口可达或可生产上线；`rehearsal:true` / `real_money:false` / `production_data_touched:false` / `p0_exit_reachable:false`。

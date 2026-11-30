@@ -186,3 +186,12 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - **凭证与本地存储**：邀请/转让明文 token 只在创建响应显示一次，页面用 `textContent` 渲染，不写 `localStorage`/`sessionStorage`、不经草稿接口；`sessionStorage` 仍只存 W11 既有的非敏感 UI 面板与贯通会话 ID 引用。落盘侧（服务端）沿用 W02/W14 的只存 sha256 契约，未改变。
 - **回退步骤**：纯前端代码回退即可——移除 `#panel-members` 与导航按钮、删除 `frontend/v2-members.js`、从 `STATIC_FILES` 移除该文件名、还原 `v2-console.js`/`v2-console.css`/`api.js` 的 W15 增量、把 `members_billing.status` 改回 `console_slice`、还原 note、删除 `test/v2-p0-15.js`、`package.json` 清单 59→58。**不需要数据回退**：W15 未写入任何业务数据；已发生的邀请/转让/额度发放是 W02/W04/W14 的真实状态变更，回退前端不会也不得改写这些记录。
 - **未执行项不变**：生产数据迁移/删除/重写、真实灰度切换、生产监控与备份/恢复演练、真实支付/真实套餐上架（B01/V03/V08）、多店主数据模型调整、转让通知投递均属 **B04 / 未冻结 V/A 未授权项**。W15 **不得**冒充「生产界面切换演练」或「权限迁移演练」。
+
+## W16（2026-11-30，W12-R2 / T11 进程级并发边界验证）
+
+- **零数据迁移**：不新增表、不改 `TABLES` / `EMPTY_DATA()`、不 bump `schema_version`（仍 1）、不写任何**业务 V2 表**。故障注入只在 `os.tmpdir()` 的临时 `storeDir` 里写 `catalog_events` 的 `w16:*` 标记行，运行后随目录 `rm` 删除；**不触碰 `runtime/data.json`、不触碰任何仓库数据文件**。
+- **零实现改动**：不改 `src/store.mjs`、不改任何领域函数、不新增端点 / 错误码 / `V2_OPERATIONS`、不新增测试文件、不改 `package.json` 测试清单（仍 59 文件）；`git diff --stat` 空、暂存区空、HEAD 仍 `91a450c`。
+- **发现但不修**：`store` 跨进程一致性缺口（W16-R1..R4）——`init()` 一次性读盘 + 进程内 `queue` + 全量覆盖 `persist`，导致并发多写 lost update、长驻进程陈旧内存覆盖、并发 claim 双 holder。属**架构决策**，需独立工作包 + 逐次单独授权；**不得在本包内顺手改 `read` / `mutate` 语义或全部写路径**。
+- **回退步骤**：纯文档回退——移除六份记录中的 W16 章节即可；仓库外 `outputs/w16-validation/` 证据与脚本删除即可，**不影响任何运行时状态、不需要数据回退**。
+- **契约兼容**：`STATIC_FILES` / `/readyz` / `continuityContract()` 页面清单 / R10 十三码 / `schema_version` 全部不变；既有测试（59 文件 608 项）未重跑，因零实现改动、零测试清单变更。
+- **未执行项不变**：生产数据迁移 / 删除 / 重写、真实灰度切换、生产监控与备份恢复演练、真实支付 / 真实套餐上架（B01/V03/V08）、真实多进程部署与网络分区验证均属 **B04 / 未冻结 V/A 未授权项**。W16 **不得**冒充「生产部署演练」或「并发边界已修复」。
