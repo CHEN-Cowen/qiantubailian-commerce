@@ -149,6 +149,20 @@ export function planArchive({ version, dependents = [] }) {
   return { ok: true, patch: { soft_delete: true } };
 }
 
+/**
+ * 解除归档（W13 / W03-R4，PRD R04「归档使用软删除」的反向动作）。
+ * 只清软删除标记，不删除记录、不倒改历史；解除后该版本可再次被 restore。
+ * 与 archive 对称：未归档版本再次解除返回明确错误，不静默成功。
+ */
+export function planUnarchive({ version }) {
+  if (!version) return { ok: false, code: 'RESTORE_VERSION_NOT_FOUND' };
+  if (!version.archived_at) return { ok: false, code: 'VERSION_NOT_ARCHIVED' };
+  return {
+    ok: true,
+    patch: { archived_at: null, archived_by: null, archived_reason: null },
+  };
+}
+
 /** 变更单对外视图：不输出内部大字段，避免把草稿缓存当正式内容。 */
 export function presentChangeOrder(order) {
   if (!order) return null;

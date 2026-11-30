@@ -86,6 +86,7 @@ export const CATALOG_ERROR_CATALOG = Object.freeze({
   RESTORE_VERSION_ARCHIVED: Object.freeze({ status: 409, action: '归档版本需先解除归档再恢复', retryable: false }),
   SNAPSHOT_NOT_FOUND: Object.freeze({ status: 404, action: '确认有效值快照 ID 或返回版本列表查看', retryable: false }),
   VERSION_ALREADY_ARCHIVED: Object.freeze({ status: 409, action: '该版本已归档，无需重复操作', retryable: false }),
+  VERSION_NOT_ARCHIVED: Object.freeze({ status: 409, action: '该版本未归档，无需解除归档；请确认版本状态', retryable: false }),
   VERSION_HAS_DEPENDENTS: Object.freeze({ status: 409, action: '该版本被内容或任务引用，只能软删除归档，不能物理删除', retryable: false }),
   CATALOG_EVENT_NOT_FOUND: Object.freeze({ status: 404, action: '确认事件 ID 或返回变更单查看事件列表', retryable: false }),
   CATALOG_EVENT_SETTLED: Object.freeze({ status: 409, action: '该事件已结束，如需重跑请创建新的影响分析事件', retryable: false }),

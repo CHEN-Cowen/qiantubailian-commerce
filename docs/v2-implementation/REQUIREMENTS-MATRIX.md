@@ -191,3 +191,18 @@
 | R10 统一错误体 / 上线开关只读 / R12 刷新恢复 / 权限主链 / T01–T18 / P0 出口 | **状态不变**：W12 未改任何实现，矩阵 W11 各行的「部分完成 / 出口不可达 / 12 项阻塞」结论全部保留 | 走查 F/G/I 段实测：403 `CONSOLE_ROLLOUT_FORBIDDEN` 完整字段、422 `CONSOLE_DRAFT_SENSITIVE` 且凭证不落盘、刷新恢复 `rehearsal:true`/`real_money:false`/`production_data_touched:false`、不虚构余额/订单 | **不宣称 P0 出口可达** |
 
 **如实边界（W12，不得宣称已解决）**：① W12 只补两项验证证据，**不新增业务能力**，R/A/V/T 编号对应关系不变；② 浏览器走查为 Chrome `headless=new` 单浏览器，**未做读屏器实测、真机触摸、跨浏览器验证**；③ 一次性全量 `npm test` 是单进程 `--test-concurrency=4`，**独立多写进程 / 进程级崩溃恢复 / 多进程事务并发边界仍未验证**（W11-R6 后半保留）；④ 真实上线开关/灰度切换/生产监控/生产迁移/删除/重写/恢复演练仍属 B04 未授权；⑤ V01–V08/B01–B04 全未解除，P0 端到端矩阵及阻塞项清零出口**仍不可达**；⑥ R12 八页面仍只在契约面板登记、内容详情/编辑 `deferred`，**不等于 R12 页面全部实现**；⑦ V2 与 legacy 多套语义并存状态不变；⑧ `package.json` 仍 56 文件、`schema_version` 仍 1，W12 未新增/删除任何测试。
+
+## W13 后的状态更新（W03-R4 解除归档端点 + 归档版本恢复路径）
+
+| 需求/待办 | 状态 | 证据 |
+|---|---|---|
+| **W03-R4 解除归档端点 / 归档版本恢复路径** | **未实现 → 已实现（本地，未提交待授权）** | `POST /api/v2/catalog/projects/:id/versions/:v/unarchive`：`archive_assets` 权限（店主/管理员允许、编辑 403）、跨租户 404 不泄漏、未归档 409 `VERSION_NOT_ARCHIVED`、清 `archived_at`/`archived_by`/`archived_reason`、写 append-only `catalog_events` `kind:'version_unarchived'`（含 previous_* 与 reason）；`test/v2-p0-13.js` **5/5**；独立实际运行联调 **16/16** |
+| R04「归档使用软删除」「恢复选定旧版本的内容作为新变更单」 | **部分补强**：归档 → 解除 → 恢复链路可走通；恢复先生成草稿、发布产生新版本 ID、历史与快照不删不改 | 联调 v1 → 归档 → 解除 → restore 草稿（base_version=当前 head）→ 发布 v3（新 ID ≠ v1）；测试断言 v1 的 `spu_snapshot`/`sku_snapshots`/`created_at` 不变 |
+| T06（恢复旧版产生新版本 / 并发冲突） | **恢复路径已验证**；并发发布冲突仍由 W03 既有 `VERSION_CONFLICT` 覆盖，未改动 | `test/v2-p0-03.js` + `test/v2-p0-13.js` |
+| 物理删除「有依赖禁止」闸口 | **不退化**：`DELETE .../versions/:v` 仍 409 `VERSION_HAS_DEPENDENTS`，提示改用 archive | 测试与独立联调均断言 |
+| R10 统一错误体 / `ERROR_CATALOG` 十三码键集合 | **不变**：新码只进 `CATALOG_ERROR_CATALOG` 分表，`lookupErrorCode` 自动覆盖 | `test/v2-p0-13.js` 断言 `Object.keys(ERROR_CATALOG).length === 13` 且不含新码 |
+| R12 八页面 / legacy 前端贯通（W11-R3） | **状态不变**：仍只在契约面板登记、内容详情/编辑 `deferred` | 不宣称 R12 完成 |
+| 独立多写进程 / 进程级崩溃恢复 / 多进程并发（W12-R2） | **状态不变：仍未验证** | 一次性全量是单进程 `--test-concurrency=4` |
+| 真实上线开关 / 生产监控 / 生产迁移 / 灰度 / 恢复演练（B04） | **状态不变：未授权、未执行** | `p0_exit_reachable:false` |
+
+**如实边界（W13，不得宣称已解决）**：① W13 只闭环 W03-R4 一个实现缺口，**不新增业务表**（复用 `published_versions` + `catalog_events`）、不改写 legacy、不触碰生产数据；② 解除归档沿用 `archive_assets` 权限，**未新增 `V2_OPERATIONS`**、未扩 `ERROR_CATALOG` 十三码；③ 未归档再次解除是明确 409 `VERSION_NOT_ARCHIVED`，**不静默成功**；④ 解除只清软删除标记，**不删除记录、不倒改历史时间、不改变历史任务绑定**；⑤ **不等于 R04 全量验收、不等于 R12 八页面完成、不等于 P0 出口可达**；⑥ 无浏览器界面改动（仅 `frontend/api.js` 封装），浏览器证据沿用 W12 的 74/74（产物未变）；⑦ 独立多写进程/进程级崩溃恢复/多进程并发边界仍未验证；⑧ 真实上线开关/生产监控/生产迁移/灰度/恢复演练仍属 B04 未授权；⑨ `package.json` 显式清单 **56 → 57**（新增 `test/v2-p0-13.js`），`schema_version` 仍 1。

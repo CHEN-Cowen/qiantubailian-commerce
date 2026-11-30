@@ -218,3 +218,23 @@ A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `inv
 | X45 | 浏览器走查首跑 6 个断言失败（`A5`/`C8`/`F7`/`J4`/`J7`/`L2`） | 若误判为实现缺陷会诱导改写 W11 已入库的诚实边界文案或前端模板；若简单放宽断言会掩盖真实问题 | **修断言/走查方法，实现零改动**：A5 改精确结构断言（恰 2 个 aria-live 且均 role=status+polite）；C8/F7 改全角精确字段并增加 4 项正向断言；J4 用焦点模拟 + CSSOM 规则/activeElement 双证据（复跑 `left=12px`）；J7 用带 `data-panel`/文本的可区分标识 + `keyDown` 默认 Tab（复跑 4 个不同焦点真实迁移）；L2 精确分类并新增 L2b 核对 403/422 与失败请求一一对应（断言强度不降反升）。删除一条起点不确定的新增弱断言。复跑 **74/74**，未删测试、未降关键断言、实现零改动 |
 
 **W12 追加待冻结/未验证**：V01–V08/B01–B04 全未解除；真实上线开关/灰度切换/生产监控/生产迁移与恢复演练（B04）、P0 端到端矩阵及阻塞项清零、R12 八个页面完整实现与 legacy 贯通、V2 与 legacy 统一语义、独立多写进程/进程级崩溃恢复/多进程事务并发边界、读屏器实测/真机触摸/跨浏览器验证仍未解除或验证。**不得把「一次性全量测试通过」「浏览器走查 74/74」改写为 P0 出口可达或可生产上线。**
+
+## W13 决策登记（W03-R4 解除归档端点 + 归档版本恢复路径；2026-11-30 15:10）
+
+| ID | 决策 | 理由 / 边界 | 落点 |
+|---|---|---|---|
+| D88 | **W13 起点由用户确认为「解除归档端点（W03-R4）」，不在 P0-10 / P1 上强行推进** | 04 第 3 节 P0 仅剩 P0-10 且出口因 V01–V08/B01–B04 未解除**不可达**；第 4 节 P1-01/02/03 分别依赖 V02/V05/A01 全未冻结 → 无完成条件。W03-R4 属 P0 内**由规格点名、可自主、出口可达**的缺口（归档只进不出），故为本轮起点。沿用 W08–W12「起点须由用户/规格确认，不凭记忆开工」 | 用户 14:52 选择；当天日志 14:49/14:52 段 |
+| D89 | **解除归档与归档对称，复用 `archive_assets` 权限，不新增 `V2_OPERATIONS`** | `test/v2-p0-01.js` 断言 owner 全允许且权限矩阵列数 == op 数；擅自加 op 会破坏既有契约。归档与解除归档是同一业务能力的两个方向，权限语义一致 | `src/api.mjs` `unarchiveCatalogVersionRoute()`；`role-contract.mjs` 零改动 |
+| D90 | **`planUnarchive` 为纯函数，未归档版本返回 `VERSION_NOT_ARCHIVED`(409)，不做静默成功** | 静默成功会让调用方误以为状态已变更；409 明确「当前状态不允许该操作」，与 `RESTORE_VERSION_ARCHIVED`/`VERSION_HAS_DEPENDENTS` 同一语义族。纯函数便于单测穷举三分支 | `src/v2/change-order-v2.mjs` `planUnarchive()`（+14 行） |
+| D91 | **解除归档只清 `archived_at`/`archived_by`/`archived_reason` 三个字段，不改写 `created_at`、`spu_snapshot`、`sku_snapshots`、`published_version` 或历史事件** | 归档是软删除标记而非记录销毁；解除归档是**恢复可见性**，不是版本回滚、更不是记录重建。历史事实不可篡改（append-only 契约）。物理删除闸口 `VERSION_HAS_DEPENDENTS` 完全不动 | `src/api.mjs`；`test/v2-p0-13.js` 测试 5 断言 v1 快照/创建时间不变 |
+| D92 | **append-only `catalog_events` 新增 `kind:'version_unarchived'`，`payload` 记 `previous_archived_at`/`previous_archived_by`/`previous_archived_reason` + 本次 `reason`；不得改写或删除既有事件** | 解除归档是**高风险可审计动作**（放开了原本被隐藏的版本），必须留下「谁在何时以何理由解除了哪个版本、解除前状态是什么」的完整证据链；`store.mutate` 内只写事件不抛错（W07 `EXPORT_FAILED` 范式） | `src/api.mjs`；W11 `catalog_events` 表零结构变更 |
+| D93 | **`VERSION_NOT_ARCHIVED` 登记进 `CATALOG_ERROR_CATALOG`，`ERROR_CATALOG` R10 十三码键集合不动**（+1 行） | W01 对 `ERROR_CATALOG` 键集合有硬断言（`Object.keys(...).length === 13`）；新增码必须落分表并经 `lookupErrorCode` 合并解析 | `src/v2/error-contract.mjs`；`test/v2-p0-13.js` 测试 2 反向断言 `Object.hasOwn(ERROR_CATALOG,'VERSION_NOT_ARCHIVED') === false` |
+| D94 | **测试文件命名 `test/v2-p0-13.js`（W13 序号），`package.json` 显式清单 56 → 57** | 沿用 W05/W08/W09/W10/W11 的 `v2-p0-NN.js` 命名惯例（W12 无测试文件，故编号从 11 跳到 13，**不补造 W12 测试**）；`package.json` test 脚本为显式文件列表，新增测试必须登记否则不进全量 | `test/v2-p0-13.js`、`package.json` |
+| D95 | **前端只加一个 API 包装 `v2UnarchiveCatalogVersion`，不改任何页面模板/样式** | W03-R4 是后端能力缺口；解除归档目前无对应 UI 交互设计（02-PRD 未定义入口位置），擅自加按钮会违反「界面自解释、按钮不加装饰性箭头」与「不编造未确认交互」。前端保持可编程调用即可 | `frontend/api.js`（+4 行） |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X46 | `test/v2-p0-13.js` 测试 5 首跑失败 `undefined !== 3` | 我在断言里写成 `republished.json.published_version.version`（把 `published_version` 当对象），而端点实际返回的是**数字**（`written.published.version`）。若不辨明会误判为「恢复发布未产生新版本」的实现缺陷，进而去改 `planRestore`/发布逻辑 | **修测试期望（非实现缺陷）**：`assert.equal(republished.json.published_version, 3, '恢复发布为第 3 版（新版本，非复用旧版）')`。实现零改动、未删测试、未降关键断言；复跑 5/5 |
+| X47 | 仓库外联调脚本 `w13-live-check.mjs` 首跑 11/16 报 FAIL | 我的 `rec()` 辅助函数把所有非 2xx 一律当失败，而本轮**预期的负向用例**本身就是 409/404/401（`VERSION_HAS_DEPENDENTS`、`RESTORE_VERSION_ARCHIVED`、`VERSION_NOT_ARCHIVED`、`RESTORE_VERSION_NOT_FOUND`、`UNAUTHENTICATED`）。若不辨明会误判实现把成功路径也拒了 | **修联调脚本的判定方法**：`rec()` 增加 `expected` 状态参数，负向用例显式传 409/404/401；复跑 16/16、`EXIT=0`。未改动任何实现，脚本运行后删除、不入库 |
+
+**W13 追加待冻结/未验证**：W13 只补齐 W03-R4「归档版本无法解除归档」这一个缺口，**不解除任何阻塞项**。V01–V08/B01–B04 仍全未解除，`p0_exit_reachable:false` 不变；真实上线开关/灰度切换/生产监控/生产迁移与恢复演练（B04）、P0 端到端矩阵及阻塞项清零、R12 八个页面完整实现与 legacy 贯通、V2 与 legacy 统一语义、独立多写进程/进程级崩溃恢复/多进程事务并发边界、读屏器实测/真机触摸/跨浏览器验证仍未解除或验证。**不得把「归档可解除」改写为「归档生命周期完整」或「P0 出口可达」**；解除归档**不是**版本回滚、**不是**记录重建、**不放开**物理删除闸口。

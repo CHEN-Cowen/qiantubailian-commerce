@@ -25,7 +25,7 @@ import {
 } from './v2/spu-sku.mjs';
 import {
   CHANGE_ORDER_STATES, canTransition, evaluateCheck, planPublish,
-  planRestore, planArchive, presentChangeOrder,
+  planRestore, planArchive, planUnarchive, presentChangeOrder,
 } from './v2/change-order-v2.mjs';
 import {
   LEDGER_UNITS, LEDGER_UNIT_LABELS, appendV2Entry, v2BalanceOf, v2AllBalances, v2LedgerEntries,
@@ -7007,9 +7007,12 @@ export function createApi({
           : restoreCatalogRoute(ctx, req, parts[1], send);
       }
     }
-    if (parts[0] === 'projects' && parts[2] === 'versions' && parts.length === 5 && parts[4] === 'archive') {
+    if (parts[0] === 'projects' && parts[2] === 'versions' && parts.length === 5
+      && (parts[4] === 'archive' || parts[4] === 'unarchive')) {
       requireMethod(method, ['POST']);
-      return archiveCatalogVersionRoute(ctx, req, parts[1], Number(parts[3]), send);
+      return parts[4] === 'archive'
+        ? archiveCatalogVersionRoute(ctx, req, parts[1], Number(parts[3]), send)
+        : unarchiveCatalogVersionRoute(ctx, req, parts[1], Number(parts[3]), send);
     }
     if (parts[0] === 'projects' && parts[2] === 'versions' && parts.length === 4 && method === 'DELETE') {
       return deleteCatalogVersionRoute(ctx, parts[1], Number(parts[3]), send);
@@ -7387,6 +7390,51 @@ export function createApi({
       row.archived_by = principal;
       row.archived_reason = String(body?.reason ?? '').trim().slice(0, 500) || null;
       return { id: row.id, version: row.version, soft_deleted: true, archived_at: row.archived_at };
+    });
+    send(200, result);
+  }
+
+  /**
+   * 解除归档（W13 / W03-R4）：与归档对称，沿用 archive_assets 权限（店主/管理员，编辑拒绝）。
+   * 只清软删除标记并写 append-only `version_unarchived` 审计事件；不删除记录、不倒改历史。
+   * 解除后该版本可再次被 restore（PRD R04「恢复选定旧版本作为新变更单」）。
+   */
+  async function unarchiveCatalogVersionRoute(ctx, req, projectId, version, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'archive_assets');
+    const principal = principalOf(ctx);
+    const body = await readJson(req);
+    const result = await store.mutate(data => {
+      const row = catalogPublished(data, ctx, projectId).find(item => item.version === version) ?? null;
+      const plan = planUnarchive({ version: row });
+      if (!plan.ok) throw v2Fail(plan.code);
+      const at = catalogAt();
+      const previous = {
+        archived_at: row.archived_at ?? null,
+        archived_by: row.archived_by ?? null,
+        archived_reason: row.archived_reason ?? null,
+      };
+      row.archived_at = null;
+      row.archived_by = null;
+      row.archived_reason = null;
+      const event = {
+        id: newId('cev'), schema_version: 1, tenant_id: ctx.tenantId, project_id: projectId,
+        change_order_id: row.change_order_id ?? null, published_version_id: row.id,
+        kind: 'version_unarchived', status: 'done',
+        payload: {
+          version: row.version,
+          previous_archived_at: previous.archived_at,
+          previous_archived_by: previous.archived_by,
+          previous_archived_reason: previous.archived_reason,
+          reason: String(body?.reason ?? '').trim().slice(0, 500) || null,
+        },
+        created_by: principal, created_at: at, settled_at: at, settle_note: null,
+      };
+      data.catalog_events[event.id] = event;
+      return {
+        id: row.id, version: row.version, archived_at: null,
+        unarchived_at: at, unarchived_by: principal, audit_event_id: event.id,
+      };
     });
     send(200, result);
   }

@@ -410,6 +410,10 @@ export const api = {
   v2ArchiveCatalogVersion: (projectId, version, reason) => call(
     `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/archive`,
     { method: 'POST', json: { reason } }),
+  /** W13 / W03-R4：解除版本归档（与归档对称，沿用 archive_assets 权限）。 */
+  v2UnarchiveCatalogVersion: (projectId, version, reason) => call(
+    `/api/v2/catalog/projects/${encodeURIComponent(projectId)}/versions/${encodeURIComponent(version)}/unarchive`,
+    { method: 'POST', json: { reason } }),
   v2SettleCatalogEvent: (eventId, body) => call(
     `/api/v2/catalog/events/${encodeURIComponent(eventId)}/settle`, { method: 'POST', json: body }),
   // V2-W04：双单位分账账本、报价绑定输入摘要、统一七态任务与幂等。

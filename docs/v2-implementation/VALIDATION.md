@@ -317,3 +317,30 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 **首跑 6 个失败的处理（未删除测试、未降低关键断言、实现零改动）**：① `A5` 断言「aria-live ≥ 3」为凭空期望，v2.html 实际恰 2 个显式 aria-live → 改精确结构断言「恰 2 个且均 `role=status` + `aria-live=polite`」；② `C8`/`F7` 断言写半角 `enabled:false`，前端模板为全角「enabled：false」→ 改全角精确字段断言并增加 `production_launch：false`/`监控：unavailable`/`P0 出口可达：false`/`未解除阻塞 12 项`；③ `J4` headless 无 OS 焦点导致 `:focus` 伪类未激活 → 启用焦点模拟 + CSSOM 规则与 `activeElement` 双证据，复跑实测 `left=12px`；④ `J7` 焦点标识串未带 `data-panel`/文本，4 个无 id 无 class 的 nav 按钮都显示成 `BUTTON#.` 被误判「未迁移」→ 改可区分标识并用 `keyDown` 触发默认 Tab 导航，复跑实测 4 个不同焦点真实迁移；⑤ `L2` 把浏览器对预期 403/422 契约拒绝自动打印的资源加载日志当成页面 JS console.error → 精确分类并新增 `L2b` 核对日志覆盖 403/422 且失败请求恰 2 条（**断言强度不降反升**）；⑥ 删除一条起点不确定的新增弱断言（避免凭空期望）。仅改仓库外走查脚本，实现文件零改动。
 
 **W12 未验证（如实）**：读屏器实测、真机触摸、跨浏览器验证（仅 Chrome `headless=new` 单浏览器）；独立多写进程 / 进程级崩溃恢复 / 多进程事务并发边界（一次性全量是单进程 `--test-concurrency=4`，**不等于**并发边界验证，W11-R6 后半仍未验证）；真实上线开关 / 灰度切换、生产监控与指标采集、生产数据迁移 / 删除 / 重写、生产备份与恢复演练；V01–V08/B01–B04 冻结；P0 端到端矩阵及阻塞项清零；R12 八个页面完整实现与 legacy 前端贯通；V2 与 legacy 统一语义。**W12 只补两项验证证据，不宣称 P0 出口可达、不宣称 R12 页面完成、不宣称 V2 与 legacy 语义已统一。** 所有产出仍恒 `rehearsal:true`/`real_money:false`/`production_data_touched:false`/`enabled:false`/`p0_exit_reachable:false`。
+
+## W13 验证（W03-R4 解除归档端点 + 归档版本恢复路径）
+
+| 检查 | 命令 / 范围 | 结果 | 性质 |
+|---|---|---|---|
+| 新增正式测试 | 托管 Node `C:/Users/cchen/.workbuddy/binaries/node/versions/22.22.2-6/node.exe --test test/v2-p0-13.js`（内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000`） | **5 项 / 5 pass / 0 fail / 0 skipped**、`EXIT=0`（首跑 4/5，测试 5 因我把 `published_version` 当对象读而失败，见 DECISIONS X46；修测试期望后全绿，**实现零改动、未删测试、未降关键断言**） | 真实（本环境） |
+| 全量回归 | 托管 Node 直接执行 `package.json` scripts.test 等价的 **57 文件清单** + `--test-concurrency=4` + 测试子进程内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000` + `timeout 900` 看门狗；`FILE_COUNT=57` | **593 项 / 592 pass / 0 fail / 1 skipped / 0 cancelled / 0 todo**；`PIPE_EXIT=0`、`NOT_OK=0`、`HOOK_FAILED=0`，耗时 4m32s；与 W12 基线 588 + 新增 5 = 593 **完全一致，零退化** | 真实（本环境，一次性全量进程） |
+| 实际运行联调 | 仓库外脚本 `w13-live-check.mjs`（`node --check` OK，运行后删除、不入库）真实 `createApp({port:0, storeDir:mkdtemp, demoMode:false})` HTTP 服务，16 步真实请求 | **16 步 / 16 pass、`EXIT=0`**（首跑 11/16「FAIL」，**全部为我的 `rec()` 判定方法问题**——把预期的 409/404/401 负向用例当失败，见 DECISIONS X47；加 `expected` 参数后复跑全绿） | 真实（本环境，真实 HTTP） |
+| 证据文件 | `outputs/w13-validation/w13-live-check.json`（3729 bytes，`real_http:true`，16/16，3 条诚实边界 `notes`） | 仓库外、不入库 | 真实 |
+| 语法检查 | `node --check` 对 `src/v2/change-order-v2.mjs`、`src/v2/error-contract.mjs`、`src/api.mjs`、`frontend/api.js`、`test/v2-p0-13.js` | 全部 OK | 真实 |
+
+**测试覆盖的 5 组行为（逐条对应用户选定完成条件）**
+
+1. **领域纯函数三分支穷举**：`version` 为 `null`/`undefined` → `RESTORE_VERSION_NOT_FOUND`；版本存在但 `archived_at` 为空 → `VERSION_NOT_ARCHIVED`；已归档 → `ok:true` 且 `patch` 三字段均为 `null`（`deepEqual` 精确断言）。同时**反向验证不回归**：`planArchive` 对已归档版本仍返回 `VERSION_ALREADY_ARCHIVED` 族错误、`planRestore` 对已归档版本仍返回 `RESTORE_VERSION_ARCHIVED`。
+2. **错误码契约**：`VERSION_NOT_ARCHIVED` 存在于 `CATALOG_ERROR_CATALOG` 且 `status===409`/`retryable===false`；`lookupErrorCode('VERSION_NOT_ARCHIVED')` 可解析且带 `action` 文案；`Object.keys(ERROR_CATALOG).length === 13`；`Object.hasOwn(ERROR_CATALOG,'VERSION_NOT_ARCHIVED') === false`（R10 十三码键集合未被污染）。
+3. **HTTP 全链路 + 审计真实落盘**：真实「归档 → 尝试恢复发布被 409 `RESTORE_VERSION_ARCHIVED` 拒 → 解除归档 200 → 回读 `archived_at:null` → `catalog_events` 出现 `kind:'version_unarchived'` 且 `payload.previous_archived_reason` 等于归档时理由、`created_by` 有值 → 版本条数不变」。
+4. **边界矩阵**：未归档版本解除归档 → 409 且返回**完整统一错误体**（`code`/`retryable`/`action`/`trace_id`）；版本 99 → 404；**跨租户 → 404 且响应不含 `details`**（不泄漏存在性）；匿名 → 401；`editor` 角色 → 403 且 `details.operation==='archive_assets'`、`details.v2_role==='editor'`；随后 `shop_owner` 同请求成功（证明拒绝是权限而非路径问题）。
+5. **归档版本恢复路径端到端**：物理删除被 409 `VERSION_HAS_DEPENDENTS` 拒（闸口未被放开）→ 归档 → 解除归档 → 基于该版本产生 `kind:'restore'` 变更单草稿（`base_version:2`）→ 发布后 `published_version === 3`（**新版本，非复用旧版**）→ 新版本 ID 既不等于 v1 也不等于 v2 → **v1 的 `spu_snapshot`/`sku_snapshots`/`created_at` 逐字段未变**（证明解除归档不改写历史事实）。
+
+**W13 未验证（如实）**
+- **无浏览器走查**：W13 未改任何页面模板/样式（`frontend/api.js` 只加一个 API 包装函数），02-PRD 也未定义解除归档的 UI 入口位置，强行加按钮会违反「界面自解释」与「不编造未确认交互」。因此 W13 **不做、也不宣称**做过浏览器渲染/交互走查。
+- **无解除归档的 UI 交互验收**：能力目前只能通过 API 调用，尚无界面上可点的入口。
+- **归档生命周期仍不完整**：解除归档只恢复可见性，**没有**归档保留期/自动清理/到期物理销毁策略（V04 未冻结），**没有**归档列表/搜索页（R12 deferred），**没有**批量解除归档。
+- 沿用 W12 全部未验证项：独立多写进程/进程级崩溃恢复/多进程事务并发边界、读屏器实测/真机触摸/跨浏览器验证、真实上线开关/灰度/生产监控/生产迁移/恢复演练。
+- V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
+
+**W13 不宣称**：不宣称 W03-R4 之外任何阻塞项解除；不宣称版本「可回滚」为业务语义（新版本只是新草稿发布，不是原地回滚）；不宣称 V2 与 legacy 语义统一；不宣称可生产上线。
