@@ -9,6 +9,7 @@
  * - 上线开关启用恒 403，页面如实展示拒绝；不产生真实切换或监控数据。
  */
 import { api, setSession, ApiFailure, currentTenantId } from './api.js';
+import { initMembersPanel, activateMembersPanel } from './v2-members.js';
 
 const $ = id => document.getElementById(id);
 const UI_KEY = 'v2.ui.active_panel';
@@ -102,7 +103,7 @@ function renderTable(tbody, rows, columns) {
 // ---------------------------------------------------------------- 面板切换（刷新恢复）
 
 function switchPanel(name, { announce = true } = {}) {
-  if (!['contract', 'pages', 'rollout', 'recovery', 'drafts'].includes(name)) return;
+  if (!['contract', 'pages', 'members', 'rollout', 'recovery', 'drafts'].includes(name)) return;
   state.activePanel = name;
   for (const panel of document.querySelectorAll('.panel')) {
     panel.classList.toggle('is-active', panel.id === `panel-${name}`);
@@ -112,6 +113,8 @@ function switchPanel(name, { announce = true } = {}) {
     else button.removeAttribute('aria-current');
   }
   try { sessionStorage.setItem(UI_KEY, name); } catch { /* 隐私模式忽略 */ }
+  // W15：成员/账单权益页首次进入时按需从服务端读取（已读则不重复请求）。
+  if (name === 'members') void activateMembersPanel();
   if (announce) setStatus($('global-status'), `已切换到「${name}」面板；数据一律从服务端读取。`, 'ok');
 }
 
@@ -196,6 +199,7 @@ async function initConsole() {
     loadRollout(),
     openRecovery(),
     loadSessions(),
+    initMembersPanel(),
   ]);
   setStatus($('global-status'), '贯通状态已从服务端读取完成；开关恒关闭，阻塞项未清零。', 'ok');
 }
@@ -240,7 +244,9 @@ async function loadPages() {
     const data = state.contract ?? await api.v2ConsoleContract();
     const rows = (data.pages ?? []).map(page => ({
       page: page.label, phase: page.phase, module: page.module,
-      status: page.status === 'console_slice' ? '贯通切片（只读）' : '延期（P1）',
+      status: page.status === 'console_slice' ? '贯通切片（只读）'
+        : page.status === 'implemented' ? '已实现（可操作）'
+        : '延期（P1）',
     }));
     renderTable(tbody, rows, ['page', 'phase', 'module', 'status']);
   } catch (error) {

@@ -9,7 +9,7 @@
 | R | 需求 | 状态 | 现有实现位置（真实调用链证据） | 验收用例 | 结果 |
 |---|---|---|---|---|---|
 | R01 | 游客会话与注册迁移 | **部分完成（W06 已建立独立 V2 游客会话/认领迁移/清理链，与 legacy 演示两套并存）** | `src/v2/guest-session.mjs`、`src/store.mjs` 3 张 `v2_guest_*` 表、`src/api.mjs` `/api/v2/guest/*`、`src/v2/error-contract.mjs` GUEST 19 码；`test/v2-p0-06.js` 15/15 + 518 项回归。**仍缺**：V04 保留期/限额/恢复手段冻结、真实定时清理、真实文件/权益迁移、前端演示接入（P0-10） | T01/T02 | **T01/T02 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；R01 整体仍部分完成 |
-| R02 | 空间与三角色 | **部分完成（P0-01 子集已验收；W14 补齐店主转让 API 全流程）** | `src/v2/role-contract.mjs`（三角色矩阵）、`src/v2/identity.mjs`（邀请/成员变更/撤权/**店主转让 7 个纯函数**）、`src/api.mjs` requireAction 叠加层 + `requireV2Operation` + `/api/v2/{workspace,invitations,members,workspace/owner-transfer}` 端点 + `resolveContext` stillMember 复核；`test/v2-p0-02.js` 12 项 + `test/v2-p0-14.js` 9 项 + 602 项回归。凭证哈希落盘、过期/幂等/一邀请一账户/接受时复验权限、撤权即时撤销会话、**转让需目标接受后角色互换（原店主降管理员、`owner_count` 恒 1）**均有证据。**仍缺**：转让 UI 入口与通知、demo 四角色仍为测试替身、席位上限待冻结 | T03/T04/T16 | 部分完成；T04/T16 HTTP 级通过，T03 邀请面通过；全站三角色收口未完 |
+| R02 | 空间与三角色 | **部分完成（P0-01 子集已验收；W14 补齐店主转让 API 全流程）** | `src/v2/role-contract.mjs`（三角色矩阵）、`src/v2/identity.mjs`（邀请/成员变更/撤权/**店主转让 7 个纯函数**）、`src/api.mjs` requireAction 叠加层 + `requireV2Operation` + `/api/v2/{workspace,invitations,members,workspace/owner-transfer}` 端点 + `resolveContext` stillMember 复核；`test/v2-p0-02.js` 12 项 + `test/v2-p0-14.js` 9 项 + 602 项回归。凭证哈希落盘、过期/幂等/一邀请一账户/接受时复验权限、撤权即时撤销会话、**转让需目标接受后角色互换（原店主降管理员、`owner_count` 恒 1）**均有证据。**仍缺**：转让站内/邮件通知与转让历史列表页（W15 已补可操作的转让 UI 入口）、demo 四角色仍为测试替身、席位上限待冻结；W15 另实现 R12「成员/账单权益」页（成员/邀请/角色/三类余额/流水/周期） | T03/T04/T16 | 部分完成；T04/T16 HTTP 级通过，T03 邀请面通过；全站三角色收口未完 |
 | R03 | SPU/SKU 继承覆盖 | **部分完成（W03 已验收，两套模型并存）** | `src/v2/spu-sku.mjs`（三态/恢复继承/来源层级/固化快照）、`src/api.mjs` `/api/v2/catalog/*`、`src/store.mjs` 6 张新表；`test/v2-p0-03.js` T05 HTTP 全链 + 477 项回归。legacy 两条版本链保留且发布不触碰。**仍缺**：V2 与 legacy 商品模型统一（P0-09）、UI 展示（P0-10） | T05 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
 | R04 | 变更单/发布/恢复 | **部分完成（W03 已验收新四态链）** | `src/v2/change-order-v2.mjs`（四态/检查裁决/冲突差异/恢复计划）、`src/api.mjs` `/api/v2/catalog/change-orders/*`、`change_orders_v2`/`published_versions`/`catalog_events`；`test/v2-p0-03.js` T06 并发发布、幂等、恢复生成新版本、归档软删除。legacy E03 变更单保持 8 态未改写。**仍缺**：影响分析事件真实异步消费与重跑、解除归档端点、AI 检查真实接入 | T06 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
 | R05 | 素材与 AI 内容边界 | **部分完成（W05 已验收 V2 素材链；与 legacy 两套并存）** | `src/v2/source-assets.mjs`（来源类型×职责正交、六态上传、append-only 版本、引用依赖、AI 引用登记、归档）、`src/api.mjs` `/api/v2/assets/*`、`src/store.mjs` 4 张 `v2_*` 表、`src/v2/error-contract.mjs` ASSET 18 码；`test/v2-p0-05.js` 14/14 + 503 项回归。legacy `images.mjs`/`data.assets` 保持只读不改。**仍缺**：V2 与 legacy 素材模型统一（P0-09）、真实 OCR/视觉模型与病毒扫描、对象存储/CDN、上传上限冻结（V04）、AI 结果正式发布为商品内容的生产链 | T08 | **已实现且有验证证据（HTTP 级 + 领域级，模拟）**；整体仍属部分完成 |
@@ -19,7 +19,7 @@
 | R09 | 局部编辑与草稿链 | 已有基础需扩展 | `src/text-edits.mjs:1-49`（免费文字层）、`src/m06.mjs:330-394`、`src/raster.mjs:20-35`、`frontend/workbench.js:458-533`。无 parent_version 草稿父链、无蒙版 inpaint、无并排/滑动对比 | T21/T22 | 未验证 |
 | R10 | 统一任务与异常码 | 已有基础需扩展 | `src/errors.mjs:6-20`、`src/jobs.mjs:61-95,2098-2138`、`src/api.mjs:267,5080-5137`；Idempotency-Key/fingerprint、event_id+sequence、SSE 单一 message 事件名、Last-Event-ID 续传均有 `test/m05.js`/`test/r02.js` 验证。**四套状态机并存、无异常码注册表/trace_id/action/retryable、无 outbox/租约/fencing/reconcile_required** | T10/T11/T12 | 部分完成（W01 补齐错误契约与状态契约） |
 | R11 | 订阅/点数/高清权益 | 已有基础需扩展（真实收款外部阻塞） | `src/credits.mjs:20-22,127-160,222-425,431-455`、`src/plans.mjs:30-129`、`src/api.mjs:6575-6760`；预留/捕获/释放/退款/到期、重复回调幂等真实（`test/r03.js`/`r08.js`/`r09.js`/`fixes.js`）。**无 subscription/entitlement、无创作点与高清次数分账、无到期降级** | T13/T14/T15 | 部分完成 |
-| R12 | 页面与状态 | 已有基础需扩展 | `frontend/index.html:26-29,52-55,264-475,516-652`、`frontend/workbench.js:360-397`、`frontend/wizard.js:1666`；进度与预计消耗来自服务端且文案诚实。缺空间切换、成员/权益页、版本对比、游客体验真实状态 | T01/T03/T16 | 部分完成 |
+| R12 | 页面与状态 | 已有基础需扩展（**W15 已实现「成员/账单权益」一个可操作页面**） | `frontend/index.html:26-29,52-55,264-475,516-652`、`frontend/workbench.js:360-397`、`frontend/wizard.js:1666`；进度与预计消耗来自服务端且文案诚实。W15 新增独立 `frontend/v2-members.js` + `v2.html` 的 `#panel-members`（成员/邀请/角色/转让/三类余额/权益周期/流水/异常空态）。**仍缺**：其余 7 个 R12 页面真实实现、legacy 前端贯通、空间首页/切换独立页、版本对比、游客体验真实状态 | T01/T03/T16 | 部分完成；不宣称 R12 八页面完成 |
 
 ## 横切能力状态
 - 已验证可复用：额度预留/捕获/释放 + FEFO + 唯一操作键幂等；任务 unknown 不重提/取消迟到不复活/重启恢复；乐观锁版本链 + 内容哈希冻结；确定性依赖图与影响分析；会话/CSRF/租户隔离/角色矩阵服务端裁决。
@@ -217,9 +217,26 @@
 | 权限矩阵「转让店主：店主 是 / 管理员 否 / 编辑 否」 | **一致**：复用 `manage_admins_transfer`，**未新增 `V2_OPERATIONS`**（保持 `test/v2-p0-01.js` 矩阵列数断言） | `src/v2/role-contract.mjs` 未改动；`test/v2-p0-14.js` 领域与 HTTP 负例 |
 | R10 统一错误体 / `ERROR_CATALOG` 十三码键集合 | **不变**：11 个新码只进 `IDENTITY_ERROR_CATALOG`，`lookupErrorCode` 自动覆盖 | `test/v2-p0-14.js` 断言 `ERROR_CATALOG` 长度 13 且不含转让码 |
 | 凭证不落盘 | **成立**：明文 token 只在 201 响应出现一次，落盘仅 `token_hash`（sha256，`randomBytes(24)`）；列表/详情视图不返回 `token_hash` | 测试与联调均遍历 `data.json` 断言明文 0 处 |
-| R12 八页面 / legacy 前端贯通（W11-R3） | **状态不变**：仍只在契约面板登记、内容详情/编辑 `deferred` | 不宣称 R12 完成 |
-| 转让 UI 入口 / 站内通知 / 转让历史列表页 | **未做**：02-PRD 未定义入口，不编造交互；`frontend/api.js` 只加 5 个封装 | BLOCKERS W14-R1/R2 |
+| R12 八页面 / legacy 前端贯通（W11-R3） | **状态不变（W14 撰写时）**：仍只在契约面板登记、内容详情/编辑 `deferred`；**W15 已把「成员/账单权益」一页改为可操作，见下方 W15 节** | 不宣称 R12 完成 |
+| 转让 UI 入口 / 站内通知 / 转让历史列表页 | **W14 撰写时未做**；**W15 已补「发起/查询/撤销 + 目标接受/拒绝」可操作入口**，通知与历史列表页仍未做 | 见 W15 节 |
 | 独立多写进程 / 进程级崩溃恢复 / 多进程并发（W12-R2） | **状态不变：仍未验证** | 一次性全量是单进程 `--test-concurrency=4` |
 | 真实上线开关 / 生产监控 / 生产迁移 / 灰度 / 恢复演练（B04） | **状态不变：未授权、未执行** | `p0_exit_reachable:false` |
 
 **如实边界（W14，不得宣称已解决）**：① W14 只闭环 W02-R2 一个实现缺口，新增 `owner_transfers` **一张表**且**不 bump `schema_version`**（仍 1，靠 `normalize()` 缺表补齐）、不改写 legacy、不触碰 `runtime/data.json`；② 复用 `manage_admins_transfer`、**未新增 `V2_OPERATIONS`**、未扩 `ERROR_CATALOG` 十三码；③ **转让 ≠ 移除原店主**：原店主降为 `admin`，保留成员身份与店铺访问，资产/任务归属不变；④ **转让 ≠ 版本回滚**，不删改任何历史；⑤ 接受/拒绝为协议所需预路由（目标会话可能仍在个人空间），与 D13 邀请接受同口径，**不是可复制的通用鉴权旁路**；⑥ **零 UI 改动，未做浏览器走查**；⑦ 独立多写进程/进程级崩溃恢复/多进程并发边界仍未验证；⑧ 真实上线开关/生产监控/生产迁移/灰度/恢复演练仍属 B04 未授权；⑨ `package.json` 显式清单 **57 → 58**（新增 `test/v2-p0-14.js`）；⑩ **不等于 R02 全量验收，不等于 P0 出口可达**。
+
+## W15 后的状态更新（R12「成员/账单权益」页面完整实现）
+
+| 需求/待办 | 状态 | 证据 |
+|---|---|---|
+| **R12 第 8 行「成员/账单权益」页面** | **已实现（本地，未提交待授权）**：独立前端模块 + 真实面板，不改写 legacy 前端 | `frontend/v2-members.js`（新增）、`frontend/v2.html` 的 `#panel-members`（14 个容器 id + `aria-labelledby`）、`frontend/v2-console.js` 导航与懒加载、`frontend/v2-console.css` 页面排版；`src/server.mjs` `STATIC_FILES` 登记 |
+| R12「邀请、角色」 | **已落地**：成员列表（角色/来源/时间）、角色变更、两步确认移除、邀请创建/列表/撤销；按 R02 矩阵禁用越权按钮并写明原因 | `test/v2-p0-15.js` 第 3/4/5 项（编辑 403 `invite_remove_editor`、管理员邀请管理员 403 `INVITATION_FORBIDDEN`、店外 403 `TENANT_FORBIDDEN`）；真实 Chrome 走查 W2/W7/W9/W10 |
+| R12「周期」 | **已落地（只读）**：订阅权益列表（plan/status/period_start/period_end/grants，`testing`/`simulated` 徽标）+ 到期后允许/禁止操作策略；未购买时显示空态而非虚构套餐 | `GET /api/v2/subscription/entitlements`、`/policy`；走查 W5/W6 |
+| R12「三类余额、流水」 | **已落地（只读）**：创作点/高清次数分账展示（可用/预留/已消耗/累计发放 + lots），第三类订阅权益单列；append-only 流水逐行展示 | `GET /api/v2/ledger/balance`、`/entries`；走查 W3/W4/W17（页面数字与服务端账本逐项比对） |
+| R12「必备异常/空态：邀请失效/到期/支付待核实」 | **部分落地**：邀请 `expired`/`revoked`、到期策略、权益空态、流水空态均由服务端状态渲染；**支付待核实**只在订阅沙盒契约中存在，本页未接入订单/支付明细视图（未编造界面） | 走查 W5/W6/W9/W10；`test/v2-p0-15.js` 第 3 项撤销态 |
+| R02「任免管理员、转让店主仅店主」 | **保持**：页面按钮禁用只是提示，服务端仍唯一裁决；管理员发起转让 403、原店主降级后再发起 403 | `test/v2-p0-15.js` 第 4 项；走查 W16（降级后 403） |
+| W14-R1「转让 UI 入口」 | **已闭环（UI 入口口径）**：成员页提供发起/查询/撤销 + 目标账户接受/拒绝输入；凭证只在创建响应显示一次 | 走查 W7/W8/W11/W12/W13/W14；`v2-members.js` 无 localStorage/sessionStorage 真实调用、无 innerHTML |
+| W11-R3「R12 八页面」 | **1/8 已实现**：契约 `members_billing` 由 `console_slice` 改为 `implemented`，其余 7 页仍只读登记、`content_editor` 仍 P1 deferred | `src/v2/continuity.mjs` `R12_PAGES`；`test/v2-p0-15.js` 第 2 项断言 8 页数量不变 |
+| R10 统一错误体在前端渲染 | **沿用 W11 契约**：成员页失败按 code/message/action/retryable/trace_id/field 逐项渲染，不把 403/422 显示成成功或「没有数据」 | `frontend/v2-members.js` `renderError()`；`ApiFailure.body`（`frontend/api.js`） |
+| 既有阻塞项 V01–V08 / B01–B04 | **状态不变：全未解除** | `p0_exit_reachable:false` |
+
+**如实边界（W15，不得宣称已解决）**：① 只实现 R12 八页面中的**一个**页面，**不等于 R12 全部完成、不等于 P0 出口可达**；② **不新增后端端点/业务表/`V2_OPERATIONS`/`ERROR_CATALOG` 十三码**，只复用 W02/W04/W09/W14 既有读数与写裁决；③ 三类余额与流水是**沙盒口径**（`testing:true`、内部演示点数），价格/含量/有效期仍属 V03/V08 未冻结项，**不得读成真实余额或真实套餐**；④ 空间切换走 `/api/auth/switch-tenant` 后 `location.reload()` 重建，面板偏好仍在 sessionStorage；⑤ 转让的站内/邮件通知、历史列表页、批量操作、多店主并发与「主动放弃店主」**仍未做**（W14-R1..R3 剩余部分）；⑥ **读屏器实测/真机触摸/跨浏览器未验证**，走查仅 Chrome `headless=new` 单浏览器；⑦ 独立多写进程/进程级崩溃恢复/多进程并发边界仍未验证（一次性全量 ≠ 并发边界）；⑧ 真实上线开关/灰度/生产监控/生产迁移与恢复演练仍属 B04 未授权。

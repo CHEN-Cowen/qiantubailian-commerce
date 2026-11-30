@@ -214,6 +214,20 @@ ul.plain li { margin-bottom: 4px; }
 .error-grid dt { color: var(--muted); }
 .error-grid dd { margin: 0; word-break: break-word; }
 
+/* V2-W15 / R12 成员与账单权益页（复用既有卡片/表格/状态类，只补页面专用排版） */
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.check input { margin-top: 2px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.row-actions select { max-width: 132px; }
+.row-actions button { padding: 6px 10px; }
+.muted-note { font-size: 12px; color: var(--muted); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin: 4px 0 8px; }
+.metric { border: 1px solid var(--border); border-radius: var(--radius-m); padding: 12px; background: var(--surface-2); }
+.metric-title { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+.metric-body { font-size: 12px; color: var(--muted); }
+.subhead { margin: 14px 0 6px; font-size: 13px; }
+.token-value { display: block; margin-top: 6px; word-break: break-all; color: var(--text); }
+
 .visually-hidden {
   position: absolute;
   width: 1px;

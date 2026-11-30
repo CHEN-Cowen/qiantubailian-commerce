@@ -131,6 +131,10 @@ export const api = {
     if (result?.tenant_id) currentTenant = result.tenant_id;
     return result;
   },
+  /** R02：当前账户可访问的空间列表（含 role 与 active）；用于成员页的空间切换。 */
+  listMyTenants: () => call('/api/auth/tenants'),
+  /** 切换会话所在空间：服务端校验成员关系，返回新的会话负载（含新 CSRF）。 */
+  switchTenant: tenantId => call('/api/auth/switch-tenant', { method: 'POST', json: { tenant_id: tenantId } }),
   listProjects: () => call('/api/projects'),
   createProject: body => call('/api/projects', { method: 'POST', json: body }),
   getProject: id => call(`/api/projects/${encodeURIComponent(id)}`),

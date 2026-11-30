@@ -392,3 +392,59 @@ NOT_OK=0     HOOK_FAILED=0
 - V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
 
 **W14 不宣称**：不宣称 W02-R2 之外任何阻塞项解除；不宣称 R02 全量验收；不宣称转让 = 移除原店主或版本回滚（原店主降 `admin`、资产与任务归属不变）；不宣称 V2 与 legacy 语义统一；不宣称可生产上线。
+
+## W15 验证（R12「成员/账单权益」页面；2026-11-30 17:20，本地未提交）
+
+**验证层次**：① 新增确定性验收测试（结构/契约 + 真实 HTTP 集成，临时 `storeDir`）；② 受影响既有回归 + 仓库自检；③ 一次性全量回归（59 文件）；④ **仓库外真实 Chrome 浏览器走查**（真实 TCP 端口 + Cookie/CSRF + CDP，与测试文件互为旁证，防「测试自证」）。
+
+### 1. 新增验收测试 `test/v2-p0-15.js`（6 项，6/6 pass，EXIT=0）
+
+| # | 覆盖面 | 关键断言 |
+|---|---|---|
+| 1 | 页面结构与静态安全 | `STATIC_FILES` 含 `v2-members.js`；`v2.html` 含 `data-panel="members"`、`#panel-members`（`aria-labelledby`）与 14 个必备容器 id；脚本无 `localStorage`/`sessionStorage` 真实调用、无 `innerHTML`、不经 `v2ConsolePutDraft` 落盘 |
+| 2 | 契约状态 | `continuityContract().pages` 仍 8 页；`members_billing.status === 'implemented'`；仅 `content_editor` 仍 `deferred`；`p0_exit_reachable === false`；note 含「成员/账单权益」 |
+| 3 | 店主视图（HTTP） | 邀请接受后成员表恰为 `shop_owner` + `editor`；列表视图无 `token`/`token_hash`；撤销邀请后 `effective_status:'revoked'`；余额 `units = ['creation_point','hd_download']` 且 `testing:true`；流水数组；到期策略含 allowed/denied 两组 |
+| 4 | 权限矩阵（HTTP） | 编辑可读成员 200、邀请 403 `details.operation:'invite_remove_editor'`、改角色 403；管理员邀请编辑 201 但邀请管理员 403 `INVITATION_FORBIDDEN`；管理员发起转让 403 `manage_admins_transfer`；店外账户带 `x-tenant-id` 403 `TENANT_FORBIDDEN` |
+| 5 | 空间切换（HTTP） | `/api/auth/tenants` 返回 2 个空间（legacy 角色 `reviewer`）；切到店铺后 `/api/v2/workspace` `v2_role:'admin'` 且成员表 2 行；切回个人空间 `invitation_open:false`、邀请 409 `WORKSPACE_NOT_SHOP` |
+| 6 | 账单与转让视图（HTTP） | 发放 5 创作点 → `balances.creation_point.available === 5` 且流水出现 `grant/5`；未购买时权益为空数组；发起转让后列表 `effective_status:'pending'`、视图无 `token_hash`/`token`；`data.json` 不含明文凭证 |
+
+**首跑 4/6 的两处失败已定性为测试断言错误（DECISIONS X50），实现零改动**：① 注释里的「不写入 localStorage」被 `includes()` 误判 → 改为只匹配真实调用；② `/api/auth/tenants` 返回 legacy 四角色（`reviewer`）而非 v2 角色（`admin`）→ 改断言并新增 v2 口径证据。未删测试、未降断言。
+
+### 2. 受影响既有回归与仓库自检
+
+| 范围 | 结果 |
+|---|---|
+| `v2-p0-11.js` + `v2-p0-01.js` + `v2-p0-02.js` | **31/31 / 0 fail**（契约页面状态、静态白名单、角色矩阵列数均无退化） |
+| `index.js` + `ui-contract.js` | **37 pass / 0 fail / 1 skipped**（skipped 为 W01–W14 既有同一项；`/readyz` 逐个读取新静态文件通过） |
+| `scripts/check.mjs` | **149 文件语法检查通过 / EXIT=0** |
+
+### 3. 一次性全量回归（59 文件）
+
+```
+FILE_COUNT=59
+PIPE_EXIT=0  # tests 608   # pass 607   # fail 0   # cancelled 0   # skipped 1   # todo 0
+NOT_OK=0     HOOK_FAILED=0
+```
+命令：托管 Node `22.22.2-6` + `--test --test-concurrency=4` + `package.json` 清单 59 文件 + 内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000` + `timeout 900`，日志 `/tmp/w15-full.log`。
+对照 W14（58 文件 / 602 项 / 601 pass / 1 skipped）：**+1 文件 +6 项、pass +6、fail 0、零退化**；唯一 skipped 为既有同一项。
+
+### 4. 仓库外真实 Chrome 浏览器走查（18/18，EXIT=0）
+
+证据：`outputs/w15-validation/walkthrough.json`（18 项逐条明细 + 边界声明）、`members-panel.png`、`members-after-transfer.png`（已人工查看，页面真实渲染，非白屏）；脚本一次性、运行后删除、不入库。方式：`createApp` + 真实 TCP 端口 + 临时 `storeDir` + 真实 Chrome `headless=new` 零依赖 CDP + `Emulation.setFocusEmulationEnabled` + `Page.bringToFront`。
+
+| 检查 | 内容 |
+|---|---|
+| W0–W2 | `/readyz` 200（含新静态文件）；登录表单提交后显示「已登录」；导航进入成员面板，成员表显示店主与受邀编辑 |
+| W3–W6 | 三类余额区显示创作点/高清次数与「可用 5」；流水含 `grant/5`；未购买时权益空态；到期策略显示允许/禁止两组 |
+| W7–W10 | 创建邀请后凭证只显示一次且长度足够；实测 localStorage/sessionStorage 无凭证；列表显示「待接受 + 过期时间」；撤销后变「已撤销」 |
+| W11–W14 | 发起转让显示「待目标接受」且凭证一次性；目标接受后 `owner_count:1`；刷新恢复成员面板并显示角色互换；当前身份显示「管理员」（降级即时生效、无需重登） |
+| W15–W17 | 键盘 Tab 可达 BUTTON/INPUT/SELECT；原店主降级后发起转让 403；**页面余额与服务端 `/api/v2/ledger/balance` 逐项比对一致**（首版 W17 为恒真空断言，已改为真实比对后复跑仍 18/18） |
+
+### W15 未验证 / 不宣称（如实）
+
+- **浏览器覆盖边界**：仅 Chrome `headless=new` 单浏览器；**读屏器实测、真机触摸、跨浏览器验证未做**（走查 JSON 的 `boundary` 字段逐项标注）。
+- **R12 只实现 1/8 页**：其余 7 页仍只在契约面板登记，`content_editor` 仍 P1 deferred；**不宣称 R12 完成、不宣称 legacy 前端贯通**。
+- **本页未做**：转让站内/邮件通知、转让历史列表页与批量操作、多店主并发与「主动放弃店主」；订单/支付待核实的界面明细（沙盒契约存在，页面未编造）。
+- **沿用全部既有未验证项**：独立多写进程/进程级崩溃恢复/多进程事务并发边界（W12-R2；一次性全量是单进程 `--test-concurrency=4`，不等于并发边界验收）；真实模型/真实支付/真实账单/生产迁移与恢复演练；V01–V08/B01–B04 全未解除。
+- **沙盒口径**：余额为内部演示点数（`testing:true`）、套餐价格/含量/有效期仍 V03/V08 未冻结，`real_money:false` / `production_data_touched:false` / `rehearsal:true`。
+- **不宣称**：不宣称新增了后端能力；不宣称 P0 出口可达；不宣称可生产上线；不宣称 W14-R1 已全部解除（只补 UI 入口，通知仍缺）。

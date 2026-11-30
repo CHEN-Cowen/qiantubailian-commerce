@@ -36,7 +36,7 @@ export const R12_PAGES = Object.freeze([
   Object.freeze({ id: 'asset_library', label: '素材库', phase: 'P0', module: 'V2-W05', contract: 'v2AssetContract', status: 'console_slice' }),
   Object.freeze({ id: 'creation_wizard', label: '创作向导/任务详情', phase: 'P0', module: 'V2-W04/W08', contract: 'v2ProductionContract', status: 'console_slice' }),
   Object.freeze({ id: 'content_editor', label: '内容详情/编辑', phase: 'P1', module: 'P1', contract: null, status: 'deferred' }),
-  Object.freeze({ id: 'members_billing', label: '成员/账单权益', phase: 'P0', module: 'V2-W09', contract: 'v2SubscriptionContract', status: 'console_slice' }),
+  Object.freeze({ id: 'members_billing', label: '成员/账单权益', phase: 'P0', module: 'V2-W02/W04/W09/W14', contract: 'v2Workspace', status: 'implemented' }),
 ]);
 
 /** W01–W11 模块口径：全部为 testing / simulated / sandbox / rehearsal，不得读成已上线能力。 */
@@ -99,7 +99,7 @@ export function continuityContract() {
     draft_max_bytes: CONSOLE_DRAFT_MAX_BYTES,
     unresolved_blockers: [...UNRESOLVED_BLOCKERS],
     p0_exit_reachable: false,
-    note: 'P0-10 只交付前后端贯通切片（只读契约/状态 + 统一错误 + 刷新恢复 + 基础可访问性）；端到端矩阵与阻塞项清零出口因外部阻塞未解除而不可达，不得宣称已上线。',
+    note: 'P0-10 已交付前后端贯通切片（只读契约/状态 + 统一错误 + 刷新恢复 + 基础可访问性）；W15 另实现 R12「成员/账单权益」一个可操作页面（沙盒账单口径，不代表真实套餐/支付）。端到端矩阵与阻塞项清零出口因外部阻塞未解除而不可达，不得宣称已上线。',
   };
 }
 

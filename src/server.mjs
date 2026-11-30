@@ -13,6 +13,8 @@ export const STATIC_FILES = Object.freeze([
   // V2-W11 / P0-10：独立贯通工作台页面（不改写 legacy 前端）。
   // /readyz 会逐个读取白名单文件，三个文件必须真实存在，否则就绪探针返回 503。
   'v2.html', 'v2-console.js', 'v2-console.css',
+  // V2-W15 / R12：成员与账单权益页（独立模块，不改写 legacy 前端）。
+  'v2-members.js',
   'assets/demo/diffuser-hero.jpg', 'assets/demo/diffuser-white.jpg', 'assets/demo/diffuser-scene.jpg',
   'assets/demo/diffuser-detail.jpg', 'assets/demo/diffuser-autumn.jpg',
   'data/demo.json', 'assets/demo/image-01.jpg', 'assets/demo/image-02.jpg', 'assets/demo/image-03.jpg',

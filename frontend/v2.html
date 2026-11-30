@@ -49,6 +49,7 @@
     <nav class="nav" aria-label="贯通工作台面板">
       <button type="button" data-panel="contract" aria-current="page">契约与模块</button>
       <button type="button" data-panel="pages">R12 页面清单</button>
+      <button type="button" data-panel="members">成员与账单权益</button>
       <button type="button" data-panel="rollout">上线开关与监控</button>
       <button type="button" data-panel="recovery">刷新恢复</button>
       <button type="button" data-panel="drafts">草稿与事件</button>
@@ -94,6 +95,118 @@
           </table>
         </div>
         <p class="honest-note">页面清单来自服务端契约；状态列如实区分「贯通切片」与「延期」，不代表业务界面已全部完成。</p>
+      </section>
+
+      <section class="panel" id="panel-members" aria-labelledby="h-members">
+        <h2 id="h-members">成员与账单权益</h2>
+        <p class="panel-lead">02-PRD R12「成员/账单权益」：邀请、角色、订阅周期、三类余额与流水。所有数字来自服务端；沙盒口径（testing）与未冻结项逐处标注，不虚构余额、套餐或成员。</p>
+        <div id="mem-global" class="status" role="status" aria-live="polite" data-tone="busy">读取中。</div>
+
+        <div class="card">
+          <h3>当前空间与身份</h3>
+          <div id="mem-ws-out" class="status" data-tone="busy">读取中。</div>
+          <div class="field">
+            <label for="mem-tenant-select">可访问空间</label>
+            <select id="mem-tenant-select"><option value="">读取中</option></select>
+          </div>
+          <div class="card-actions">
+            <button type="button" class="ghost" id="mem-tenant-switch">切换空间</button>
+            <button type="button" class="ghost" id="mem-refresh">重新读取本页</button>
+          </div>
+          <div id="mem-tenant-out" class="status">尚未切换空间。</div>
+          <div id="mem-upgrade-card" hidden>
+            <p class="panel-lead">个人空间只有本人。升级为店铺空间会开放成员邀请，属于权限边界变化。</p>
+            <label class="check"><input type="checkbox" id="mem-upgrade-confirm"> 我确认把个人空间升级为店铺空间（升级后不自动回退）</label>
+            <div class="card-actions">
+              <button type="button" class="action" id="mem-upgrade-btn">升级为店铺空间</button>
+            </div>
+          </div>
+          <div id="mem-upgrade-note" class="status">个人空间不开放成员邀请；升级需显式确认。</div>
+        </div>
+
+        <div class="card">
+          <h3>成员与角色</h3>
+          <p class="panel-lead">R02：邀请/移除编辑人员由店主与管理员执行；任免管理员、转让店主仅店主。按钮按矩阵禁用并说明原因，最终仍以服务端裁决为准。</p>
+          <table>
+            <thead><tr><th scope="col">账户</th><th scope="col">角色</th><th scope="col">来源</th><th scope="col">加入时间</th><th scope="col">操作</th></tr></thead>
+            <tbody id="mem-members-body"><tr><td colspan="5">读取中。</td></tr></tbody>
+          </table>
+          <div id="mem-members-out" class="status">尚未执行成员操作。</div>
+        </div>
+
+        <div class="card">
+          <h3>邀请</h3>
+          <p class="panel-lead">邀请绑定目标邮箱与角色，过期策略以服务端配置为准。明文凭证只在创建响应出现一次，页面不落盘。</p>
+          <div class="field">
+            <label for="mem-invite-email">受邀人邮箱</label>
+            <input type="email" id="mem-invite-email" autocomplete="off" placeholder="teammate@example.com">
+          </div>
+          <div class="field">
+            <label for="mem-invite-role">受邀角色</label>
+            <select id="mem-invite-role">
+              <option value="editor">编辑人员</option>
+              <option value="admin">管理员（仅店主可邀请）</option>
+            </select>
+          </div>
+          <div class="card-actions">
+            <button type="button" class="action" id="mem-invite-btn">创建邀请</button>
+          </div>
+          <div id="mem-invite-out" class="status">尚未创建邀请。</div>
+          <div id="mem-invite-token" class="status" data-tone="warn" hidden></div>
+          <table>
+            <thead><tr><th scope="col">目标邮箱</th><th scope="col">角色</th><th scope="col">状态</th><th scope="col">过期时间</th><th scope="col">操作</th></tr></thead>
+            <tbody id="mem-invites-body"><tr><td colspan="5">读取中。</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>店主转让</h3>
+          <p class="panel-lead">R02：转让需目标接受成功后才撤旧店主权限。接受后目标升为店主、原店主降为管理员（保留成员身份与店铺访问），当前店主数恒为 1。</p>
+          <div class="field">
+            <label for="mem-transfer-target">转让目标（本空间既有成员）</label>
+            <select id="mem-transfer-target"><option value="">读取中</option></select>
+          </div>
+          <div class="card-actions">
+            <button type="button" class="action" id="mem-transfer-btn">发起转让</button>
+          </div>
+          <div id="mem-transfer-out" class="status">尚未发起转让。</div>
+          <div id="mem-transfer-token" class="status" data-tone="warn" hidden></div>
+          <table>
+            <thead><tr><th scope="col">发起人</th><th scope="col">目标</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">过期时间</th><th scope="col">操作</th></tr></thead>
+            <tbody id="mem-transfers-body"><tr><td colspan="6">读取中。</td></tr></tbody>
+          </table>
+          <div class="field">
+            <label for="mem-tx-id">转让 ID（目标账户本人在此接受或拒绝）</label>
+            <input type="text" id="mem-tx-id" autocomplete="off" placeholder="otr_…">
+          </div>
+          <div class="field">
+            <label for="mem-tx-token">转让凭证（只用于本次提交，不保存）</label>
+            <input type="password" id="mem-tx-token" autocomplete="off">
+          </div>
+          <div class="card-actions">
+            <button type="button" class="action" id="mem-tx-accept">接受转让</button>
+            <button type="button" class="quiet" id="mem-tx-reject">拒绝转让</button>
+          </div>
+          <div id="mem-tx-out" class="status">尚未接受或拒绝。</div>
+        </div>
+
+        <div class="card">
+          <h3>余额、权益与流水</h3>
+          <p class="panel-lead">R11：创作点与高清次数分账，不合并求和；订阅权益单独列周期。所有金额为整数最小单位，来源为服务端账本。</p>
+          <div id="mem-balances" class="metrics">读取中。</div>
+          <h4 class="subhead">订阅权益（周期）</h4>
+          <div id="mem-entitlements" class="status">读取中。</div>
+          <h4 class="subhead">到期后的功能开关</h4>
+          <div id="mem-policy" class="status">读取中。</div>
+          <h4 class="subhead">流水（append-only）</h4>
+          <table>
+            <thead><tr><th scope="col">时间</th><th scope="col">单位</th><th scope="col">类型</th><th scope="col">数量</th><th scope="col">可用变化</th><th scope="col">关联任务</th><th scope="col">说明</th></tr></thead>
+            <tbody id="mem-entries-body"><tr><td colspan="7">读取中。</td></tr></tbody>
+          </table>
+          <div id="mem-billing-out" class="status">读取中。</div>
+        </div>
+
+        <p class="honest-note">本页只接通 R12「成员/账单权益」一个页面：价格、赠送点与有效期仍属 V03/V08 未冻结项，支付为沙盒口径；转让无站内/邮件通知（W14-R1 未做），归档与转让的批量操作未提供。</p>
       </section>
 
       <section class="panel" id="panel-rollout" aria-labelledby="h-rollout">

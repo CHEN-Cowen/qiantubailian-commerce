@@ -257,3 +257,22 @@ A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `inv
 | X49 | 仓库外联调首跑 18/24：`/readyz` 断言读 `json.ok`、5 项租户语境错误、跨租户「接受」期望 404 实得 403 | ① `/readyz` 实际返回 `{ status:'ready' }` 无 `ok` 字段；② 成员在他人店铺内操作必须显式带 `x-tenant-id`（`resolveContext` 仅允许切到本人已是成员的租户），否则语境是自己的空间；原脚本还把「个人空间」账户也升级成了店铺，导致该场景根本没被覆盖；③ 跨租户接受因是前置路由无法按 ctx 分租户，语义**与 D13 邀请接受一致**（`INVITATION_NOT_FOUND` 404 vs `INVITATION_IDENTITY_MISMATCH` 403）。若不辨明会误判三处实现缺陷 | **修检查口径（非实现缺陷）**：`status === 'ready'`；新增 `inA()` 注入 `x-tenant-id`；「个人空间」账户保持未升级并另加一家店铺账户做跨租户对照；跨租户接受断言改为 403 `TRANSFER_IDENTITY_MISMATCH` 并注明 `otr_` id 为 64 位随机（与邀请同熵）、真正凭证是 192 位 token。复跑 24/24、`EXIT=0`；脚本运行后删除、不入库 |
 
 **W14 追加待冻结/未验证**：W14 只补齐 W02-R2「店主转让只有规则拦截、没有端点」这一个缺口，**不解除任何阻塞项**。V01–V08/B01–B04 仍全未解除，`p0_exit_reachable:false` 不变；真实上线开关/灰度/生产监控/生产迁移与恢复演练（B04）、R12 八页面与 legacy 贯通（W11-R3）、独立多写进程/进程级崩溃恢复/多进程并发边界（W12-R2）、读屏器/真机/跨浏览器验证仍未解除或验证。**不得把「转让 API 可用」改写为「R02 全量验收」或「P0 出口可达」**；转让**不是**移除原店主、**不是**版本回滚、**不迁移**店铺资产；转让 UI 入口/通知/历史列表页因 02-PRD 未定义入口而**未做**（不编造交互）。
+
+## W15 决策登记（R12「成员/账单权益」页面；2026-11-30 17:20）
+
+| ID | 决策 | 理由 | 落地 |
+|---|---|---|---|
+| D103 | **W15 起点 = R12 八页面中的「成员/账单权益」一页，由用户 16:34 在四个候选中确认** | 02-PRD R12 第 157–167 行对该页写明「主要内容与操作 + 必备异常/空态」，且 W02/W04/W09/W14 的读端点与写裁决全部已存在；另三个候选（多进程并发边界、到期降级接 worker、四角色收口）或验证性质、或风险面过大 | 用户选择记录见 `2026-11-30.md` 16:34；实现见 `frontend/v2-members.js` |
+| D104 | **不新增任何后端端点/业务表，只复用既有 API；`continuity.mjs` 只把该页 `status` 从 `console_slice` 改为 `implemented` 并更新诚实 note** | 本包是「界面贯通」，不是新业务能力；若另造后端读数会再次引入「两套真相」，也会破坏 W11 页面清单 8 页数量与 P1 延期项的既有断言 | `src/v2/continuity.mjs` `R12_PAGES` + `continuityContract().note`；`test/v2-p0-15.js` 第 2 项断言 8 页、`content_editor` 仍 deferred |
+| D105 | **权限按钮按 R02 矩阵禁用并写明原因，但服务端仍是唯一裁决** | 前端禁用只是「界面自解释」，不能替代鉴权：旧页面缓存、直接调用 API、cookie 未过期都必须被 `requireV2Operation` 拒绝。W11 走查已证明「启用开关恒 403」，W15 沿用同一纪律 | `frontend/v2-members.js` 各行 `disabledReason`（编辑无成员管理、非店主不能任免管理员/转让、历史记录未收敛）；`test/v2-p0-15.js` 第 4 项；走查 W16 降级后 403 |
+| D106 | **明文凭证（邀请/转让 token）只在创建响应显示一次，页面不写 localStorage/sessionStorage、不经草稿接口、不用 innerHTML** | R02/W14 契约「明文一次性、只存哈希」；若前端把凭证落盘，等价于把店主身份与入店权限留在本地可读位置。服务端已保证列表/视图不回显 `token_hash`，前端不得反向制造第二个副本 | `frontend/v2-members.js` 用 `textContent` 渲染 token；`test/v2-p0-15.js` 第 1 项静态断言；走查 W8 实测 storage 无凭证 |
+| D107 | **空间切换走 `/api/auth/switch-tenant`（服务端校验成员关系）后 `location.reload()` 重建全部视图** | 页面同时展示空间、成员、邀请、转让、账本，切换租户后任何残留内存状态都可能串空间；reload + sessionStorage 面板偏好是最保守且可复查的做法，不引入跨模块状态同步的隐性耦合 | `frontend/api.js` 加 `listMyTenants`/`switchTenant`；`test/v2-p0-15.js` 第 5 项验证切店铺后 `v2_role:'admin'`、切回个人空间 `invitation_open:false` 且邀请 409 `WORKSPACE_NOT_SHOP` |
+| D108 | **账单区只读且显式标注沙盒口径；未购买时展示空态，不显示猜测套餐或虚构余额** | V03/V08 未冻结、B01 未解除，页面若把内部演示点数写成「余额 ¥」会构成虚假陈述；R12 明确「禁止虚构余额」。三类余额按 `creation_point`/`hd_download` 分账 + 订阅权益周期单列，不合并求和 | `frontend/v2-members.js` `renderBalances/renderEntitlements/renderPolicy/renderEntries`；走查 W3/W4/W5/W6/W17（与服务端账本逐项比对） |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X50 | `test/v2-p0-15.js` 首跑 4/6：① 结构测试用 `script.includes('localStorage')` 判违规，命中了文件头注释里的「不写入 localStorage」说明；② 空间切换测试断言 `/api/auth/tenants` 返回 `'admin'`，实际返回 `'reviewer'` | 若不辨明会误判为「页面把凭证写进 localStorage」与「管理员角色写入错误」两个实现缺陷，进而去改前端代码或 `tenantsRoute`。真实原因：`/api/auth/tenants` 返回 legacy 四角色兼容值（v2 `admin` ↔ legacy `reviewer`），两套角色名混用是本项目已知坑（W14 转让同样同步写 `role`/`v2_role`） | **修测试断言（非实现缺陷）**：① 改为 `/localStorage\s*[.[]/` 只匹配真实调用；② 断言 `role === 'reviewer'`，并**新增**「切换后 `/api/v2/workspace` 的 `v2_role === 'admin'`」作为三角色口径证据。实现零改动、未删测试、未降断言；复跑 6/6、EXIT=0 |
+
+**浏览器走查断言纪律补记**：走查脚本首版 W17 是恒真的空断言（`check(..., true)`），属于「用快照掩盖失败」的同类风险，已改为**页面余额数字与服务端 `/api/v2/ledger/balance` 逐项比对**，复跑仍 18/18。走查脚本为仓库外一次性文件，运行后删除，只留 `walkthrough.json` 与两张截图。
+
+**W15 追加待冻结/未验证**：W15 只实现 R12 八页面中的**一个**页面，**不解除任何阻塞项**；V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。其余 7 个 R12 页面、legacy 前端贯通、转让站内/邮件通知与历史列表页、多店主并发、读屏器/真机/跨浏览器验证、独立多写进程/进程级崩溃恢复/多进程并发边界、真实上线开关/灰度/生产监控/生产迁移与恢复演练**全部仍未解除或验证**。不得把「一个页面可用」改写为「R12 完成」或「P0 出口可达」。

@@ -176,3 +176,13 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
 - 切换后有新写入时，回滚必须保留增量资产与财务记录。
 - 所有迁移步骤先备份、演练、校验、对账，再准备切换；**生产动作为未授权项**。
+
+## W15（2026-11-30，R12「成员/账单权益」页面完整实现）
+
+- **零数据迁移**：W15 **不新增任何表、不修改 `TABLES`/`EMPTY_DATA()`、不 bump `schema_version`（仍 1）、不写业务 V2 表、不改写 legacy、不触碰 `runtime/data.json`**。改动全部在前端静态文件与只读契约状态：新增 `frontend/v2-members.js`；改 `frontend/v2.html`/`v2-console.js`/`v2-console.css`/`api.js`；`src/server.mjs` 的 `STATIC_FILES` 登记新文件；`src/v2/continuity.mjs` 把 `R12_PAGES` 中 `members_billing` 的 `status` 由 `console_slice` 改为 `implemented` 并更新 `continuityContract().note`。`package.json` 测试清单 58→59（新增 `test/v2-p0-15.js`）。
+- **`/readyz` 契约**：W11 起就绪探针逐个读取 `STATIC_FILES`，新增前端文件必须**同时登记且真实存在**，否则 503。W15 已登记 `v2-members.js`；`test/index.js` 遍历白名单逐文件请求 200，浏览器走查 W0 也实测 `/readyz` 返回 `status:'ready'`。
+- **后端语义不变**：页面只读调用 W02（`workspace`/`members`/`invitations`/`owner-transfer`）、W04（`ledger/balance`/`ledger/entries`）、W09（`subscription/entitlements`/`policy`）与 `/api/auth/tenants`；写操作仍走既有统一主链 `resolveContext → assertSameOrigin → assertCsrf → requireAction` + `requireV2Operation`，**不新增路由、不新增 `V2_OPERATIONS`、不改 `ERROR_CATALOG` R10 十三码**。新增的两个 `frontend/api.js` 封装（`listMyTenants`/`switchTenant`）指向既有 `/api/auth/tenants` 与 `/api/auth/switch-tenant`，服务端校验成员关系后只改 `sessions.tenant_id`，不迁移任何资产。
+- **契约字段兼容**：`continuityContract().pages` 仍为 8 项，`content_editor` 仍 `deferred`，只把 `members_billing.status` 改为新值 `implemented`；前端 `loadPages()` 同步支持该状态的中文标签。既有 `test/v2-p0-11.js` 断言（8 页、至少 1 个 deferred P1 页）**未放宽**且实测 31/31 通过。
+- **凭证与本地存储**：邀请/转让明文 token 只在创建响应显示一次，页面用 `textContent` 渲染，不写 `localStorage`/`sessionStorage`、不经草稿接口；`sessionStorage` 仍只存 W11 既有的非敏感 UI 面板与贯通会话 ID 引用。落盘侧（服务端）沿用 W02/W14 的只存 sha256 契约，未改变。
+- **回退步骤**：纯前端代码回退即可——移除 `#panel-members` 与导航按钮、删除 `frontend/v2-members.js`、从 `STATIC_FILES` 移除该文件名、还原 `v2-console.js`/`v2-console.css`/`api.js` 的 W15 增量、把 `members_billing.status` 改回 `console_slice`、还原 note、删除 `test/v2-p0-15.js`、`package.json` 清单 59→58。**不需要数据回退**：W15 未写入任何业务数据；已发生的邀请/转让/额度发放是 W02/W04/W14 的真实状态变更，回退前端不会也不得改写这些记录。
+- **未执行项不变**：生产数据迁移/删除/重写、真实灰度切换、生产监控与备份/恢复演练、真实支付/真实套餐上架（B01/V03/V08）、多店主数据模型调整、转让通知投递均属 **B04 / 未冻结 V/A 未授权项**。W15 **不得**冒充「生产界面切换演练」或「权限迁移演练」。
