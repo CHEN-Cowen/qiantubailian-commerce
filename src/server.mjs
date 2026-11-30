@@ -10,6 +10,9 @@ import { createPaymentProviderFromEnv } from './providers/payment.mjs';
 export const SERVICE = Object.freeze({ status: 'ok', service: 'qiantubailian-commerce', version: '0.23.0', module: 'R12' });
 export const STATIC_FILES = Object.freeze([
   'index.html', 'app.js', 'api.js', 'auth.js', 'real-data.js', 'home.js', 'm04.js', 'm05.js', 'workbench.js', 'pricing.js', 'wizard.js', 'style.css', 'm03.css', 'm04.css', 'm05.css', 'workbench.css', 'pricing.css', 'viewport.css', 'home.css', 'icon.svg', 'architecture.svg',
+  // V2-W11 / P0-10：独立贯通工作台页面（不改写 legacy 前端）。
+  // /readyz 会逐个读取白名单文件，三个文件必须真实存在，否则就绪探针返回 503。
+  'v2.html', 'v2-console.js', 'v2-console.css',
   'assets/demo/diffuser-hero.jpg', 'assets/demo/diffuser-white.jpg', 'assets/demo/diffuser-scene.jpg',
   'assets/demo/diffuser-detail.jpg', 'assets/demo/diffuser-autumn.jpg',
   'data/demo.json', 'assets/demo/image-01.jpg', 'assets/demo/image-02.jpg', 'assets/demo/image-03.jpg',

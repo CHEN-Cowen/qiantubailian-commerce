@@ -284,3 +284,19 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 **首跑 5 个失败的处理（未删除测试、未降低关键断言）**：① **失败 2/7/9/13 同源，是真实实现缺口**——`buildMigrationPlan` 用 `ownerOf(row)` 只认记录自带 `tenant_id`，legacy 大量表需沿引用链间接确认归属，误把默认自洽夹具 17 条记录判为未知归属进隔离队列，连带四类对账 `balanced=false`、切换被 `MIGRATION_DISCREPANCIES_UNRESOLVED` 拒绝、HTTP 隔离队列 `total=17`；**修实现**新增 `resolveOwner`（DECISIONS D65/X40）。② **失败 3 是测试夹具写错**——`sampleLegacyFixture({missingVersion:true})` 的 `d_bad` 缺 `tenant_id`，命中更高优先级「未知归属 → quarantined」，测不到 `legacy_unresolved`；**修夹具**补 `tenant_id:'tenant_a'`，产品裁决顺序不变（X41）。复跑 15/15。
 
 **W10 未验证**：全量 `npm test` 一次性执行（沙箱限制；三组回归实为 55 文件全量清单分三组）、浏览器走查（本包只改 `frontend/api.js` 14 封装，无界面改动）、**生产数据迁移/删除/重写与真实存量样本对账（B04 独立上线授权 + V06 存量归属冻结）**、真实灰度切换/上线开关与监控、真实支付回调持久接收队列与切换后去重、生产备份与恢复演练、旧额度单位兑换比率（V06 未冻结，`exchange_rate:null`）、V2 与 legacy 统一映射写入业务表、界面贯通（P0-10）、独立多写进程/进程级 kill 崩溃恢复、多进程事务并发边界。所有产出恒 `rehearsal:true`/`real_money:false`/`production_data_touched:false`，CLI 只接受隔离 `v2-migration-rehearsal` 目录。
+
+## W11 验证（P0-10 前后端贯通可自主交付切片；2026-11-30 12:55）
+
+| 检查 | 命令 / 范围 | 结果 | 性质 |
+|---|---|---|---|
+| 语法与静态 | 托管 node `node --check` **8 个**改动/新增 JS（`continuity.mjs`/`error-contract.mjs`/`store.mjs`/`api.mjs`/`server.mjs`/`frontend/api.js`/`frontend/v2-console.js`/`test/v2-p0-11.js`）；`package.json` 显式清单解析 | 全部 `CHECK_OK`；`CONSOLE_ERROR_CATALOG` 8 码接入 `lookupErrorCode`（R10 13 码不变、`CONSOLE_ROLLOUT_FORBIDDEN` 403、`PAYMENT_PENDING` 202、`MIGRATION_INCOMPLETE` 409、未知码 500）；`CONSOLE_TABLES` 3 表；`CONTINUITY_RULE_VERSION='v2-console-continuity.1'`；`UNRESOLVED_BLOCKERS` 12 项；`STATIC_FILES` 54 文件含 3 个新前端文件；`package.json` **56 文件**（末位 `test/v2-p0-11.js`） | 静态检查 |
+| 领域 | 契约常量、错误码分表、store 3 表补齐不 bump schema、只读 rollout 恒关闭、启用恒拒且审计落盘、贯通会话打开/复用/跨租户 404、恢复快照不虚构、草稿幂等/敏感/超限/隔离、事件 append-only | 全绿（`test/v2-p0-11.js` 第 1–7 项） | 模拟（确定性规则） |
+| store 持久化 | 临时目录 `createStore`；`data.json` 验 3 表 + `schema_version=1` + W08/W09/W10 表保留 | 通过；`normalize()` 缺表补齐不 bump schema | 真实（本环境） |
+| HTTP 全链 | contract/modules/rollout 200、未认证 401、无 CSRF 403、跨租户 404；enable 403 `CONSOLE_ROLLOUT_FORBIDDEN` 且审计真实落盘；POST/GET recovery 全链 + 3 表持久化 + 草稿/事件只读；草稿敏感 422 / 超限 413 / 未知事件 422；静态白名单 + `/readyz` + 页面资源 200；V2 各模块契约端点真实探测 | 全绿；写端点 `requireV2Operation('draft_and_produce')` + `requireSession(ctx)`；`store.mutate` 抛错整体回滚范式未吞 `rollout_enable_rejected` 证据 | 模拟（真实 HTTP 服务） |
+| 正式测试 | `test/v2-p0-11.js` **14 项**（领域 7 + HTTP 4 + 静态 3） | **14/14**（首跑 13/14，唯一失败为测试断言写错〔宽泛文本正则误伤诚实边界 `note` 声明〕，改为精确结构断言后复跑 `PIPE_EXIT=0`、无 `not ok`；**实现零改动、未删测试、未降断言**） | 模拟 |
+| 独立实际运行联调 | 仓库外临时脚本启动真实 `createApp` HTTP 服务：`/readyz`、三个静态资源、注册登录、契约/模块/rollout、打开会话、草稿写入、刷新恢复、页面事件、启用 403 且 `data.json` 审计落盘、跨租户 404；`LIVE_TOTAL=24` | **24/24 全绿、`EXIT=0`**，`/v2.html` 7624 bytes / `v2-console.js` 17400 bytes / `v2-console.css` 6335 bytes；临时脚本运行后删除、不入库 | 真实（本环境，无浏览器渲染/交互走查） |
+| 三组受影响回归 | 与 W10 相同文件组合与并发度 `--test-concurrency=4`，仅 G1 增 `test/v2-p0-11.js`（21+17+18 = **56 文件 = `package.json` 全量清单**），`RUN_AT=2026-11-30 12:46:08`、`DONE_AT=12:50:34`、耗时 4m26s，日志 `/tmp/w11-g{1,2,3}.log` | **588 项 / 587 pass / 0 fail / 1 skipped**（G1 21 文件 242 = W10 228 +14 / G2 159 / G3 187）；较 W10 基线 574 +14 全 pass；三组 `EXIT=0`、`not ok` 行 0、无 `hookFailed`、无退化 | 真实（本环境） |
+
+**首跑 1 个失败的处理（未删除测试、未降低关键断言）**：唯一失败为第 5 项「恢复快照不虚构余额/订单」——`assert.doesNotMatch(JSON.stringify(snapshot), /balance|余额|orders|billing_orders/i)` 用宽泛文本正则匹配整份序列化字符串，误伤实现诚实边界 `note` 中的「不虚构余额、订单、任务或真实指标」声明；实现快照顶层并无 `balance`/`orders` 等数据字段。**修测试期望**：改为遍历 7 个禁止数据键断言 `Object.hasOwn === false`、断言序列化结果不出现这些 `"key":`、并正向断言 `note` 保留诚实边界声明；复跑 14/14（DECISIONS X43）。实现文件零改动。
+
+**W11 未验证**：全量 `npm test` 一次性执行（沙箱限制；三组回归实为 56 文件全量清单分三组）、**浏览器渲染/截图/交互走查（本包新建独立页面但只做真实 HTTP 联调与静态可访问性标记断言）**、真实上线开关/灰度切换、生产监控与指标采集、生产数据迁移/删除/重写、真实灰度读新库/双读比较、生产备份与恢复演练、V01–V08/B01–B04 冻结、P0 端到端矩阵及阻塞项清零、R12 八个页面完整实现与 legacy 前端贯通、V2 与 legacy 统一语义、独立多写进程/进程级崩溃恢复、多进程事务并发边界。所有产出恒 `rehearsal:true`/`real_money:false`/`production_data_touched:false`/`enabled:false`/`p0_exit_reachable:false`。

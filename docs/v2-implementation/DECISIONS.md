@@ -178,3 +178,23 @@ A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `inv
 | X42 | 汇总三组回归时 Node 读 `/tmp/w10-g*.log` 的路径语义差异（X33 同类） | Git Bash `/tmp` 与 Windows Node 路径不同 | 本轮直接由 Bash `awk` 读 Git Bash `/tmp/w10-g*.log` 汇总（Node 不参与汇总），三组本身 `EXIT=0`，未重跑测试 |
 
 **W10 追加待冻结/未验证**（接本文件「待冻结」段）：V06 存量归属与历史订单权益、旧额度单位兑换比率、生产数据迁移/删除/重写与真实灰度切换/上线开关/监控（B04 独立上线授权）、真实支付回调持久接收队列、生产备份与恢复演练、真实存量样本对账、V2 与 legacy 统一映射写入业务表、界面贯通（P0-10）均未解除或验证；W10 只交付「隔离演练底座 + 模拟夹具 + 确定性不变量 + 四类对账报告 + T17/T18 演练证据」，**不得把演练口径改写为生产迁移已完成**，亦不得抹平 `discrepancies` 或把 `real_money:false` 改写为真实财务结论。
+
+## W11 决策登记（P0-10 可自主交付切片）
+
+| ID | 决策 | 依据 | 落点 |
+|---|---|---|---|
+| D71 | **W11 起点由规格依赖图自主判定为 P0-10「可自主交付切片」并按部分完成口径**：04 第 3 节 P0 仅剩 P0-10（前置 P0-01..09 已满足）；第 4 节 P1-01/02/03 分别依赖 V02/V05/A01 全未冻结 → 无完成条件；出口「端到端矩阵及阻塞项清零」因 V01–V08/B01–B04 未解除**不可达**，不得冒充达成 | 04 文档第 3/4/6/8 节、02-PRD 第 8 节、BLOCKERS.md | `src/v2/continuity.mjs` `p0_exit_reachable:false` + 12 项 `UNRESOLVED_BLOCKERS` |
+| D72 | **独立 V2 页面而非改写 legacy**：新建 `v2.html`/`v2-console.js`/`v2-console.css` 并登记 `STATIC_FILES`，不触碰 legacy `index.html`/`home.js`/`wizard.js`/`workbench.js`，避免破坏 `test/ui-contract.js` 大量精确断言 | 12:15 代码盘点 | `src/server.mjs` `STATIC_FILES` + 3 个新前端文件 |
+| D73 | **统一错误体透传到前端**：`ApiFailure` 增第 5 参 `body`，三处抛出改为传完整 `payload`；前端 `errorFields()` 渲染 code/message/action/retryable/trace_id/field/status，失败不渲染成成功、401/403/422 不冒充「没有数据」 | R10 统一错误对象、02-PRD 通用状态 | `frontend/api.js`、`frontend/v2-console.js` |
+| D74 | **刷新恢复只从服务端真实数据重建**：`buildRecoverySnapshot()` 仅读会话/草稿/append-only 事件/只读契约/rollout，`sessionStorage` 只存非敏感 UI 面板与会话 ID 引用；恒 `rehearsal:true`/`real_money:false`/`production_data_touched:false`，不虚构余额/订单/任务/真实指标 | 02-PRD「禁止固定计时器伪造完成、空按钮和虚构余额」 | `src/v2/continuity.mjs` `buildRecoverySnapshot()` |
+| D75 | **只读上线开关 + 启用恒拒并落审计**：`rolloutState()` 恒关闭且 `monitoring:'unavailable'`；`attemptRolloutEnable()` 在 mutate 内写 `rollout_enable_rejected` append-only 事件后返回 `fail(...)`（不抛错），路由在 mutate 之外 `v2Fail('CONSOLE_ROLLOUT_FORBIDDEN')`，沿用 W07/W09/W10 范式避免 `store.mutate` 整体回滚吞掉证据 | W07 `EXPORT_FAILED` 范式、B04 未授权边界 | `src/v2/continuity.mjs`、`src/api.mjs` `v2ConsoleRoute()` |
+| D76 | 错误码分表扩展：新增 `CONSOLE_ERROR_CATALOG` 8 码并接入 `lookupErrorCode`，**`ERROR_CATALOG` R10 十三码键集合不变**；`CONSOLE_ROLLOUT_FORBIDDEN` 403 不复用既有码 | W01 契约断言、工程约定 | `src/v2/error-contract.mjs` |
+| D77 | **权限复用不新增 operation**：13 个 `/api/v2/console/*` 端点走统一主链 + `requireSession(ctx)`，写端点 `requireV2Operation(ctx,'draft_and_produce')`（矩阵内既有 op）；不新增 `V2_OPERATIONS`，因 `test/v2-p0-01.js` 断言 owner 全允许且矩阵列数 == op 数 | W02/W03 主链约定、`role-contract.mjs` 矩阵 | `src/api.mjs` `v2ConsoleRoute()` + helpers **全部函数声明**（`createApi` 466 行提前 `return publish` 防 TDZ） |
+| D78 | `store.mjs` 3 张贯通表缺表补齐不 bump `schema_version`（仍 1）；`package.json` 显式清单登记 `test/v2-p0-11.js`（55→56 文件）；命名 **W11 / P0-10，不是 P0-11** | 工程约定、历史误判警示 | `src/store.mjs`、`package.json`、`test/v2-p0-11.js` |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X43 | `test/v2-p0-11.js` 首跑第 5 项用 `assert.doesNotMatch(JSON.stringify(snapshot), /balance\|余额\|orders\|billing_orders/i)` 匹配整份快照序列化字符串 | 恢复快照的诚实边界 `note` 明确写「…不虚构余额、订单、任务或真实指标」，被宽泛文本正则误伤 → 首跑 13/14；**实现并无虚构余额/订单数据** | **修测试期望（非实现缺陷）**：改为精确结构断言（7 个禁止数据键 `Object.hasOwn === false` + 序列化结果不出现 `"key":` + 正向断言 `note` 保留声明），断言强度不降反升；复跑 14/14，未删测试、未降断言、实现零改动 |
+| X44 | `buildRecoverySnapshot()` 初稿用 `{ ...rollout, ok: undefined }` 把领域 `ok` 标记带进快照视图；`v2-console.js` 初稿残留 `PROBES` 常量与底部动态 `import('./api.js')` | 快照语义不干净、前端有冗余代码 | 改为显式解构 `const { ok: _rolloutOk, ...rolloutView } = rollout`；前端改顶部静态导入 `{ api, setSession, ApiFailure, currentTenantId }` 并删除残留常量与动态 import（12:42 语法检查 8 文件全 OK） |
+
+**W11 追加待冻结/未验证**（接本文件「待冻结」段）：V01/V02/V03/V04/V06/V07/V08/B01/B04 全未解除；真实上线开关/灰度切换/生产监控/生产迁移与恢复演练（B04 独立上线授权）、P0 端到端矩阵及阻塞项清零、R12 八个页面完整实现与浏览器交互走查、V2 与 legacy 统一语义、全量 `npm test` 一次性执行、独立多写进程/事务并发边界均未解除或验证；W11 只交付「独立贯通页面 + 统一错误体前端渲染 + 服务端刷新恢复 + 基础可访问性 + 只读上线开关与 append-only 审计」，**不得把只读 rollout 状态改写为可上线或已上线**，亦不得把契约面板中的页面登记改写为 R12 页面全部实现。

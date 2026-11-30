@@ -130,6 +130,16 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - **证据**：`test/v2-p0-10.js` **15/15**（首跑 10/15：修 1 个真实实现缺口 `resolveOwner` + 1 个测试夹具 `d_bad` 后复跑全绿，未删测试未降断言）；三组受影响回归 **574 项 / 573 pass / 0 fail / 1 skipped**（G1 20 / G2 17 / G3 18 = 55 文件全量清单，三组 `EXIT=0`、`not ok` 行 0、无 `hookFailed`）。详见 VALIDATION.md W10 节与 `.workbuddy/memory/2026-11-30.md` 10:52 / 10:56 / 11:08 / 11:16 段。
 - **未执行（B04 未授权项）**：生产数据迁移/删除/重写、真实存量样本盘点与对账、真实灰度读新库/双读比较、写冻结与任务排空、支付 webhook 持久接收队列与切换后去重、真实备份点/最后事件号与旧库只读兼容路由、观察窗与回滚时限、生产恢复演练、真实统一映射写入业务表。**本地演练不得冒充生产迁移或恢复演练。**
 
+## W11 已落地的兼容与贯通（P0-10 可自主交付切片；未执行任何生产迁移，未改动生产数据）
+
+- **范围**：新增 `src/v2/continuity.mjs` 独立模块 + 3 张贯通表（`v2_console_sessions`/`v2_console_events`/`v2_console_drafts`）+ 独立前端页面 `frontend/v2.html`/`v2-console.js`/`v2-console.css`；**只写这 3 张表，不写 W01–W10 业务表、不改写 legacy、不触碰 `runtime/data.json`、不执行统一映射**。`src/server.mjs` `STATIC_FILES` 登记 3 个新前端文件（`/readyz` 逐个读取白名单，三文件真实存在，探针 200）。
+- **store 反向兼容**：`src/store.mjs` `TABLES` / `EMPTY_DATA()` 成对追加 3 表，`normalize()` 缺表补齐且**不 bump `schema_version`**（仍为 1）；W08/W09/W10 表保留。`data.json` 实测 3 表齐备且 `schema_version=1`。
+- **迁移/上线开关边界（沿用 B04）**：只读 `rolloutState()` 恒 `enabled:false`/`production_launch:false`/`rehearsal:true`/`monitoring:'unavailable'`/`p0_exit_reachable:false`，列 V01–V08/B01–B04 共 12 项未解除阻塞；`POST /api/v2/console/rollout/enable` 恒 403 `CONSOLE_ROLLOUT_FORBIDDEN`，先在 mutate 内落 `rollout_enable_rejected` append-only 审计、再在 mutate 之外抛统一错误体（避免 `store.mutate` 整体回滚吞证据）。**无真实上线开关/灰度切换/生产监控/生产迁移与恢复演练**。
+- **刷新恢复兼容**：`buildRecoverySnapshot()` 只从服务端真实会话、草稿、append-only 事件、只读契约与 rollout 状态重建，`sessionStorage` 仅存非敏感 UI 面板与会话 ID 引用；恒 `real_money:false`/`production_data_touched:false`，不虚构余额、订单、任务或真实指标。
+- **权限与守卫**：13 个 `/api/v2/console/*` 端点统一主链 + `requireSession(ctx)` + 写端点 `requireV2Operation(ctx,'draft_and_produce')`；未认证 401、CSRF 拒绝、跨租户 404 不泄漏存在性；**不新增 `V2_OPERATIONS`**（不改动 W01 契约键集合）。
+- **证据**：`test/v2-p0-11.js` **14/14**（首跑 13/14，唯一失败为测试断言写错，修期望后复跑全绿，实现零改动、未删测试未降断言）；独立实际运行联调 **24/24**；三组受影响回归 **588 项 / 587 pass / 0 fail / 1 skipped**（G1 21 / G2 17 / G3 18 = 56 文件全量清单，三组 `EXIT=0`、`not ok` 行 0、无 `hookFailed`）。详见 VALIDATION.md W11 节与 `.workbuddy/memory/2026-11-30.md` 12:42 / 12:46 / 12:48 / 12:50 / 12:52 / 12:53 段。
+- **未执行（B04 未授权项）**：真实上线开关与灰度切换、生产监控与指标采集/告警/备份、生产数据迁移/删除/重写、真实灰度读新库/双读比较、生产恢复演练、V2 与 legacy 统一映射写入业务表、浏览器渲染与交互走查。**本地贯通演练不得冒充生产上线或恢复演练。**
+
 ## 兼容与回退约束
 - 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
 - 切换后有新写入时，回滚必须保留增量资产与财务记录。

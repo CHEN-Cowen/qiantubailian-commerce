@@ -308,6 +308,21 @@ export const MIGRATION_ERROR_CATALOG = Object.freeze({
   MIGRATION_CUTOVER_NOT_REHEARSAL: Object.freeze({ status: 403, action: '真实灰度切换与上线开关属未授权项，本包只做隔离演练', retryable: false }),
 });
 
+/**
+ * V2-W11 / P0-10：前后端贯通切片的错误码分表。
+ * R10 十三码键集合保持不动；上线开关启用恒 403（B04 未授权），草稿/事件/会话为贯通表内校验。
+ */
+export const CONSOLE_ERROR_CATALOG = Object.freeze({
+  CONSOLE_ROLLOUT_FORBIDDEN: Object.freeze({ status: 403, action: '真实上线开关/生产监控属 B04 未授权项；已记录审计，当前仅可查看只读未就绪状态', retryable: false }),
+  CONSOLE_SESSION_INVALID: Object.freeze({ status: 422, action: '贯通会话需要有效的租户与登录身份，请刷新页面重新建立会话', retryable: true }),
+  CONSOLE_SESSION_NOT_FOUND: Object.freeze({ status: 404, action: '会话不存在或不属于当前空间，请刷新页面重新建立贯通会话', retryable: false }),
+  CONSOLE_DRAFT_INVALID: Object.freeze({ status: 422, action: '草稿键需为 1–120 字符且值可序列化，请修正后重试', retryable: true }),
+  CONSOLE_DRAFT_SENSITIVE: Object.freeze({ status: 422, action: '草稿只保存非敏感界面偏好，不得包含口令/令牌/凭证等字段', retryable: false }),
+  CONSOLE_DRAFT_TOO_LARGE: Object.freeze({ status: 413, action: '草稿超过 4 KiB 上限，请精简界面偏好后重试', retryable: false }),
+  CONSOLE_DRAFT_NOT_FOUND: Object.freeze({ status: 404, action: '草稿不存在或不属于当前账户，请确认键名', retryable: false }),
+  CONSOLE_EVENT_INVALID: Object.freeze({ status: 422, action: '页面事件类型不在白名单内，或缺少租户/登录身份', retryable: true }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -328,6 +343,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(PRODUCTION_ERROR_CATALOG, code)) return PRODUCTION_ERROR_CATALOG[code];
   if (Object.hasOwn(SUBSCRIPTION_ERROR_CATALOG, code)) return SUBSCRIPTION_ERROR_CATALOG[code];
   if (Object.hasOwn(MIGRATION_ERROR_CATALOG, code)) return MIGRATION_ERROR_CATALOG[code];
+  if (Object.hasOwn(CONSOLE_ERROR_CATALOG, code)) return CONSOLE_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

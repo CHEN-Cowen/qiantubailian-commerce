@@ -80,6 +80,9 @@ const TABLES = Object.freeze([
   // V2-W10：P0-09 迁移演练（作业 / ID 映射 / 批次断点 / 四类对账报告）。
   // 只写演练表，不改写 legacy、不写业务 V2 表；旧数据缺表按空表补齐，不 bump schema_version。
   'v2_migration_jobs', 'v2_migration_maps', 'v2_migration_checkpoints', 'v2_migration_reports',
+  // V2-W11：P0-10 前后端贯通切片（贯通会话 / append-only 页面事件 / 非敏感 UI 草稿）。
+  // 只写贯通表，不写 W01–W10 业务 V2 表、不改写 legacy、不触碰生产数据；缺表补齐不 bump schema_version。
+  'v2_console_sessions', 'v2_console_events', 'v2_console_drafts',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -114,6 +117,7 @@ const EMPTY_DATA = () => ({
   v2_plan_versions: {}, v2_subscription_orders: {}, v2_payment_events: {},
   v2_entitlements: {}, v2_reconciliation_reports: {},
   v2_migration_jobs: {}, v2_migration_maps: {}, v2_migration_checkpoints: {}, v2_migration_reports: {},
+  v2_console_sessions: {}, v2_console_events: {}, v2_console_drafts: {},
 });
 
 function normalize(raw) {

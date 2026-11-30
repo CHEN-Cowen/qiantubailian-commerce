@@ -40,18 +40,22 @@ async function authCall(route, { method = 'GET', json } = {}) {
       payload?.error ?? 'REQUEST_FAILED',
       payload?.message ?? `请求失败（HTTP ${response.status}）`,
       payload?.details,
+      payload,
     );
   }
   return payload;
 }
 
 export class ApiFailure extends Error {
-  constructor(status, code, message, details) {
+  constructor(status, code, message, details, body = null) {
     super(message);
     this.name = 'ApiFailure';
     this.status = status;
     this.code = code;
     this.details = details;
+    // V2-W11 / R10：保留服务端完整统一错误体，供贯通页面渲染
+    // action / retryable / trace_id / field；既有前端只读前四个字段，不受影响。
+    this.body = body && typeof body === 'object' ? body : null;
   }
 }
 
@@ -76,6 +80,7 @@ async function guestCall(route, { method = 'GET', json, headers = {} } = {}) {
       payload?.error ?? 'REQUEST_FAILED',
       payload?.message ?? `请求失败（HTTP ${response.status}）`,
       payload?.details,
+      payload,
     );
   }
   return payload;
@@ -108,6 +113,7 @@ async function call(route, { json, headers = {}, ...rest } = {}) {
       payload?.error ?? 'REQUEST_FAILED',
       payload?.message ?? `请求失败（HTTP ${response.status}）`,
       payload?.details,
+      payload,
     );
   }
   return payload;
@@ -659,4 +665,21 @@ export const api = {
   v2ListMigrationReports: () => call('/api/v2/migration/reports'),
   v2GetMigrationReport: reportId => call(
     `/api/v2/migration/reports/${encodeURIComponent(reportId)}`),
+  // V2-W11 / P0-10：前后端贯通切片。只读契约/状态 + 刷新恢复 + 只读上线开关；
+  // 启用上线开关恒 403（B04 未授权）；草稿只存非敏感界面偏好；rehearsal:true、无真实监控数据。
+  v2ConsoleContract: () => call('/api/v2/console/contract'),
+  v2ConsoleModules: () => call('/api/v2/console/modules'),
+  v2ConsoleRollout: () => call('/api/v2/console/rollout'),
+  v2ConsoleEnableRollout: (body = {}) => call('/api/v2/console/rollout/enable', { method: 'POST', json: body }),
+  v2ConsoleRecovery: sessionId => call(
+    `/api/v2/console/recovery${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`),
+  v2ConsoleOpenRecovery: (body = {}) => call('/api/v2/console/recovery', { method: 'POST', json: body }),
+  v2ConsoleSessions: () => call('/api/v2/console/sessions'),
+  v2ConsoleSession: sessionId => call(`/api/v2/console/sessions/${encodeURIComponent(sessionId)}`),
+  v2ConsoleDrafts: () => call('/api/v2/console/drafts'),
+  v2ConsoleDraft: key => call(`/api/v2/console/drafts/${encodeURIComponent(key)}`),
+  v2ConsolePutDraft: (key, body = {}) => call(
+    `/api/v2/console/drafts/${encodeURIComponent(key)}`, { method: 'PUT', json: body }),
+  v2ConsoleEvents: () => call('/api/v2/console/events'),
+  v2ConsoleRecordEvent: (body = {}) => call('/api/v2/console/events', { method: 'POST', json: body }),
 };

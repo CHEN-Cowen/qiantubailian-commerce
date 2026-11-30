@@ -171,6 +171,24 @@ import {
   getMigrationReport as v2GetMigrationReport,
   listMigrationReports as v2ListMigrationReports,
 } from './v2/migration.mjs';
+// V2-W11：P0-10 前后端贯通切片（只读契约/状态 + 刷新恢复 + 只读上线开关 + append-only 审计）。
+// 全部加 v2 前缀别名，避免与 createApi 内部同名函数/常量冲突（同 W06–W10 口径）。
+// 只写 3 张贯通表，不写 W01–W10 业务 V2 表、不改写 legacy、不触碰生产数据。
+import {
+  continuityContract as v2ContinuityContract,
+  consoleModules as v2ConsoleModules,
+  rolloutState as v2RolloutState,
+  attemptRolloutEnable as v2AttemptRolloutEnable,
+  openConsoleSession as v2OpenConsoleSession,
+  getConsoleSession as v2GetConsoleSession,
+  listConsoleSessions as v2ListConsoleSessions,
+  buildRecoverySnapshot as v2BuildRecoverySnapshot,
+  putConsoleDraft as v2PutConsoleDraft,
+  getConsoleDraft as v2GetConsoleDraft,
+  listConsoleDrafts as v2ListConsoleDrafts,
+  recordConsoleEvent as v2RecordConsoleEvent,
+  listConsoleEvents as v2ListConsoleEvents,
+} from './v2/continuity.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -781,6 +799,13 @@ export function createApi({
     // 不复制任何前置鉴权旁路；只写 4 张迁移演练表，不改写 legacy、不触碰生产数据。
     if (resource === 'v2' && rest[1] === 'migration') {
       return v2MigrationRoute(ctx, req, rest, method, send);
+    }
+    // V2-W11：P0-10 前后端贯通切片（独立 V2 模块 + 3 张贯通表）。
+    // 与 W01–W10 一样走统一主链；只读端点用 case 'v2' 的 project:read 闸口，
+    // 写端点（草稿/事件/会话）在端点内 requireV2Operation('draft_and_produce') 裁决；
+    // 上线开关启用属未授权项：业务失败先 mutate 落审计、mutate 之外抛统一错误体（W07/W09/W10 范式）。
+    if (resource === 'v2' && rest[1] === 'console') {
+      return v2ConsoleRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -9664,6 +9689,173 @@ export function createApi({
       const result = await store.read(data => v2GetMigrationReport(data, tenantId, parts[2]));
       if (!result.ok) throw v2Fail(result.code);
       return send(200, { module: 'V2-W10', ...result });
+    }
+
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  // ==================== V2.0 W11：P0-10 前后端贯通切片（独立 V2 模块 + 3 张贯通表） ====================
+  // 与 W01–W10 一样走统一主链（resolveContext → assertSameOrigin → assertCsrf → requireAction）；
+  // 只读端点 requireSession，写端点叠加 requireV2Operation('draft_and_produce')；
+  // 上线开关启用恒 403：业务失败先 mutate 落 append-only 审计、mutate 之外抛统一错误体
+  // （W07/W09/W10 范式，避免 store.mutate 抛错整体回滚吞掉证据）。
+  // 函数声明（hoist）确保在提前 return publish 之后仍可访问，不新增任何前置鉴权旁路。
+
+  function v2W11At() {
+    return new Date(clock()).toISOString();
+  }
+
+  function v2W11Limit(query) {
+    return clampInt(Number(query.get('limit')), 1, 200, 50);
+  }
+
+  function v2W11SessionId(body, query) {
+    return query.get('session_id') || body?.session_id || null;
+  }
+
+  function v2W11FailDetails(result) {
+    const details = { ...result };
+    delete details.ok;
+    delete details.code;
+    return Object.keys(details).length ? details : undefined;
+  }
+
+  async function v2ConsoleRoute(ctx, req, rest, method, send) {
+    const parts = rest.slice(1); // ['console', <section>, <id?>, <action?>]
+    const section = parts[1];
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const tenantId = ctx.tenantId;
+    const actorId = ctx.actorId;
+    const at = v2W11At();
+
+    // ---- 契约 / 模块与 R12 页面清单（只读） ----
+    if (parts.length === 2 && section === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, { ...v2ContinuityContract() });
+    }
+    if (parts.length === 2 && section === 'modules') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, { module: 'V2-W11', testing: true, ...v2ConsoleModules() });
+    }
+
+    // ---- 只读上线开关与监控状态 ----
+    if (parts.length === 2 && section === 'rollout' && (method === 'GET' || method === 'HEAD')) {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2RolloutState(data, { at }));
+      return send(200, { module: 'V2-W11', ...result });
+    }
+    // 任何启用尝试恒拒 403：先落审计（mutate 内，不抛错），再在 mutate 之外抛统一错误体。
+    if (parts.length === 3 && section === 'rollout' && parts[2] === 'enable' && method === 'POST') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      const body = await readJson(req).catch(() => ({}));
+      const result = await store.mutate(data => v2AttemptRolloutEnable(data, {
+        tenantId, actorId, at, sessionId: v2W11SessionId(body, query),
+        scope: body?.scope ?? 'production_launch',
+      }));
+      throw v2Fail('CONSOLE_ROLLOUT_FORBIDDEN', undefined, v2W11FailDetails(result));
+    }
+
+    // ---- 刷新恢复：GET 只读快照；POST 打开/复用会话后重建 ----
+    if (parts.length === 2 && section === 'recovery') {
+      if (method === 'GET' || method === 'HEAD') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const resolved = await store.read(data => roleOf(data, ctx));
+        const result = await store.read(data => v2BuildRecoverySnapshot(data, {
+          tenantId, actorId, at, sessionId: v2W11SessionId({}, query),
+          v2Role: normalizeV2Role(resolved?.role), mode: ctx.mode,
+          errorCatalogCodes: Object.keys(ERROR_CATALOG),
+        }));
+        if (!result.ok) throw v2Fail(result.code);
+        return send(200, { module: 'V2-W11', testing: true, ...result });
+      }
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req).catch(() => ({}));
+      const result = await store.mutate(data => {
+        const opened = v2OpenConsoleSession(data, {
+          tenantId, actorId, at, sessionId: v2W11SessionId(body, query),
+        });
+        if (!opened.ok) return opened;
+        const resolved = roleOf(data, ctx);
+        const snapshot = v2BuildRecoverySnapshot(data, {
+          tenantId, actorId, at, sessionId: opened.session.id,
+          v2Role: normalizeV2Role(resolved?.role), mode: ctx.mode,
+          errorCatalogCodes: Object.keys(ERROR_CATALOG),
+        });
+        return { ...opened, snapshot };
+      });
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W11FailDetails(result));
+      return send(200, { module: 'V2-W11', testing: true, rehearsal: true, ...result });
+    }
+
+    // ---- 贯通会话（只读，跨租户 404） ----
+    if (parts.length === 2 && section === 'sessions') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListConsoleSessions(data, tenantId, { limit: v2W11Limit(query) }));
+      return send(200, { module: 'V2-W11', testing: true, ...result });
+    }
+    if (parts.length === 3 && section === 'sessions') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetConsoleSession(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W11', ...result });
+    }
+
+    // ---- 非敏感 UI 草稿（GET 只读；PUT 幂等，按 tenant + actor 隔离） ----
+    if (parts.length === 2 && section === 'drafts') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListConsoleDrafts(data, tenantId, actorId, { limit: v2W11Limit(query) }));
+      return send(200, { module: 'V2-W11', testing: true, ...result });
+    }
+    if (parts.length === 3 && section === 'drafts') {
+      if (method === 'GET' || method === 'HEAD') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2GetConsoleDraft(data, tenantId, actorId, parts[2]));
+        if (!result.ok) throw v2Fail(result.code);
+        return send(200, { module: 'V2-W11', ...result });
+      }
+      requireMethod(method, ['PUT']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req).catch(() => ({}));
+      const result = await store.mutate(data => v2PutConsoleDraft(data, {
+        tenantId, actorId, at, key: parts[2], value: body?.value ?? null,
+        sessionId: v2W11SessionId(body, query),
+      }));
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W11FailDetails(result));
+      return send(200, { module: 'V2-W11', testing: true, ...result });
+    }
+
+    // ---- 页面事件 append-only 审计 ----
+    if (parts.length === 2 && section === 'events') {
+      if (method === 'GET' || method === 'HEAD') {
+        requireMethod(method, ['GET', 'HEAD']);
+        requireSession(ctx);
+        const result = await store.read(data => v2ListConsoleEvents(data, tenantId, {
+          limit: v2W11Limit(query), actorId,
+        }));
+        return send(200, { module: 'V2-W11', testing: true, ...result });
+      }
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'draft_and_produce');
+      const body = await readJson(req).catch(() => ({}));
+      const result = await store.mutate(data => v2RecordConsoleEvent(data, {
+        tenantId, actorId, at, kind: body?.kind,
+        payload: body?.payload ?? {}, sessionId: v2W11SessionId(body, query),
+      }));
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W11FailDetails(result));
+      return send(200, { module: 'V2-W11', testing: true, ...result });
     }
 
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');

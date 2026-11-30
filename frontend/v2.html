@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>千图百炼 V2.0 · 贯通工作台</title>
+  <meta name="description" content="V2.0 前后端贯通工作台：只读契约与状态、刷新恢复、上线开关未就绪状态。">
+  <link rel="stylesheet" href="v2-console.css">
+  <link rel="icon" href="icon.svg">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主内容</a>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">千</span>
+        <span><strong>千图百炼 V2.0</strong><small>前后端贯通工作台 · P0-10 切片</small></span>
+      </div>
+      <span class="topbar-spacer"></span>
+      <span class="phase-chip">当前状态 <b id="phase-label">正在核对会话</b></span>
+    </header>
+
+    <section class="identity" aria-label="当前身份与空间">
+      <span id="identity-text">正在从服务端读取会话，不虚构身份信息。</span>
+    </section>
+
+    <section class="card" id="auth-gate" aria-labelledby="h-auth" hidden>
+      <h3 id="h-auth">登录或注册后读取贯通状态</h3>
+      <p class="panel-lead">V2 端点要求登录会话；未登录时页面不发起业务请求，避免把 401 空列表渲染成「没有数据」。口令只在本机表单提交，不写入草稿或本地存储。</p>
+      <div class="field">
+        <label for="auth-email">邮箱</label>
+        <input type="email" id="auth-email" autocomplete="username" placeholder="name@example.com">
+      </div>
+      <div class="field">
+        <label for="auth-password">口令（至少 10 位）</label>
+        <input type="password" id="auth-password" autocomplete="current-password">
+      </div>
+      <div class="field" id="auth-tenant-field">
+        <label for="auth-tenant">空间名称（仅注册时填写）</label>
+        <input type="text" id="auth-tenant" autocomplete="off" placeholder="例如：我的店铺">
+      </div>
+      <div class="card-actions">
+        <button type="button" class="action" id="btn-login">登录</button>
+        <button type="button" class="ghost" id="btn-register">注册新空间</button>
+      </div>
+      <div id="auth-status" class="status" role="status" aria-live="polite">等待输入。</div>
+    </section>
+
+    <nav class="nav" aria-label="贯通工作台面板">
+      <button type="button" data-panel="contract" aria-current="page">契约与模块</button>
+      <button type="button" data-panel="pages">R12 页面清单</button>
+      <button type="button" data-panel="rollout">上线开关与监控</button>
+      <button type="button" data-panel="recovery">刷新恢复</button>
+      <button type="button" data-panel="drafts">草稿与事件</button>
+    </nav>
+
+    <main id="main">
+      <div id="global-status" class="status" role="status" aria-live="polite" data-tone="busy">正在初始化，所有数据将从服务端读取。</div>
+
+      <section class="panel is-active" id="panel-contract" aria-labelledby="h-contract">
+        <h2 id="h-contract">契约与模块</h2>
+        <p class="panel-lead">W01–W11 各 V2 模块仍是独立沙盒 / 模拟 / 演练口径；本页只读展示其真实契约，不冒充已上线能力。</p>
+        <div class="card">
+          <h3>贯通契约</h3>
+          <div id="contract-out" class="status" data-tone="busy">读取中。</div>
+          <div class="card-actions">
+            <button type="button" class="ghost" id="btn-contract">重新读取契约</button>
+            <button type="button" class="ghost" id="btn-modules">读取模块清单</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>模块清单（口径如实标注）</h3>
+          <div id="modules-out" class="status">点击「读取模块清单」后显示。</div>
+        </div>
+        <div class="card">
+          <h3>真实端点探测</h3>
+          <p class="panel-lead">逐个调用 W01 / W05 / W07 / W08 / W09 / W10 的只读契约端点，成功与失败都按服务端返回原样显示。</p>
+          <div class="card-actions">
+            <button type="button" class="action" id="btn-probe">探测各模块契约</button>
+          </div>
+          <div id="probe-out" class="status">尚未探测。</div>
+        </div>
+        <p class="honest-note">本页只交付只读契约、统一错误、刷新恢复与基础可访问性；端到端矩阵与阻塞项清零出口因外部阻塞未解除而不可达。</p>
+      </section>
+
+      <section class="panel" id="panel-pages" aria-labelledby="h-pages">
+        <h2 id="h-pages">R12 页面清单</h2>
+        <p class="panel-lead">02-PRD R12 的页面在本切片只贯通「契约/状态只读」层；P1 内容编辑页明确标记延期，不伪造入口。</p>
+        <div class="card">
+          <h3>页面与对应契约端点</h3>
+          <table>
+            <thead><tr><th scope="col">页面</th><th scope="col">阶段</th><th scope="col">模块</th><th scope="col">状态</th></tr></thead>
+            <tbody id="pages-body"><tr><td colspan="4">读取中。</td></tr></tbody>
+          </table>
+        </div>
+        <p class="honest-note">页面清单来自服务端契约；状态列如实区分「贯通切片」与「延期」，不代表业务界面已全部完成。</p>
+      </section>
+
+      <section class="panel" id="panel-rollout" aria-labelledby="h-rollout">
+        <h2 id="h-rollout">上线开关与监控</h2>
+        <p class="panel-lead">真实上线开关、生产监控、灰度切换属未授权项。本页只展示只读未就绪状态；任何启用尝试会被服务端拒绝并记录审计。</p>
+        <div class="card">
+          <h3>只读状态</h3>
+          <div id="rollout-out" class="status" data-tone="busy">读取中。</div>
+          <div class="card-actions">
+            <button type="button" class="ghost" id="btn-rollout">重新读取状态</button>
+            <button type="button" class="quiet" id="btn-enable">尝试启用（预期被拒）</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>启用尝试的服务端结果</h3>
+          <dl id="rollout-error" class="error-grid"><dt>结果</dt><dd>尚未尝试。启用请求恒返回 403，页面会把拒绝如实显示，不渲染成成功。</dd></dl>
+        </div>
+        <p class="honest-note">开关恒关闭、监控恒不可用；V01–V08 / B01–B04 未解除前不得宣称可生产上线。</p>
+      </section>
+
+      <section class="panel" id="panel-recovery" aria-labelledby="h-recovery">
+        <h2 id="h-recovery">刷新恢复</h2>
+        <p class="panel-lead">刷新或重开后从服务端真实会话、草稿与 append-only 事件重建视图；本地只保存非敏感界面偏好，不虚构余额、订单或任务。</p>
+        <div class="card">
+          <h3>恢复快照</h3>
+          <div id="recovery-out" class="status" data-tone="busy">读取中。</div>
+          <div class="card-actions">
+            <button type="button" class="action" id="btn-recovery">建立 / 复用贯通会话</button>
+            <button type="button" class="ghost" id="btn-recovery-read">只读重建快照</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>贯通会话与最近事件</h3>
+          <div id="sessions-out" class="status">读取中。</div>
+        </div>
+        <p class="honest-note">恢复数据全部来自服务端存储；刷新不重提任务，页面失联不等于任务失败。</p>
+      </section>
+
+      <section class="panel" id="panel-drafts" aria-labelledby="h-drafts">
+        <h2 id="h-drafts">草稿与事件</h2>
+        <p class="panel-lead">草稿只保存非敏感界面偏好（当前面板等）；凭证、口令、令牌一律禁止落盘。事件为 append-only 审计。</p>
+        <div class="card">
+          <h3>保存界面偏好</h3>
+          <div class="field">
+            <label for="draft-key">草稿键</label>
+            <input type="text" id="draft-key" value="v2.ui.active_panel" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="draft-value">值（文本）</label>
+            <input type="text" id="draft-value" value="contract" autocomplete="off">
+          </div>
+          <div class="card-actions">
+            <button type="button" class="action" id="btn-draft-save">保存草稿</button>
+            <button type="button" class="ghost" id="btn-draft-list">读取草稿</button>
+            <button type="button" class="ghost" id="btn-events">读取事件</button>
+          </div>
+          <div id="drafts-out" class="status">尚未读取。</div>
+        </div>
+        <div class="card">
+          <h3>敏感字段拒绝验证</h3>
+          <p class="panel-lead">写入含凭证字段的草稿应被服务端 422 拒绝，且不落盘。</p>
+          <div class="card-actions">
+            <button type="button" class="quiet" id="btn-draft-sensitive">尝试写入凭证字段（预期被拒）</button>
+          </div>
+          <div id="draft-sensitive-out" class="status">尚未尝试。</div>
+        </div>
+        <p class="honest-note">草稿与事件均为贯通表内的演练数据，不构成业务资产或真实账本记录。</p>
+      </section>
+    </main>
+
+    <footer class="honest-note">
+      <span id="footer-note">V2.0 W11 / P0-10 贯通切片：只读契约与状态、统一错误、刷新恢复、基础可访问性。真实上线开关与生产监控未启用。</span>
+    </footer>
+  </div>
+  <script type="module" src="v2-console.js"></script>
+</body>
+</html>
