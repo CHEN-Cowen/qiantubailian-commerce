@@ -623,4 +623,40 @@ export const api = {
     return call(`/api/v2/subscription/events${query}`);
   },
   v2ListEntitlements: () => call('/api/v2/subscription/entitlements'),
+
+  // V2-W10：P0-09 存量迁移演练（模拟 legacy 夹具）。
+  // 恒 rehearsal:true / real_money:false / production_data_touched:false；
+  // 只写 4 张迁移演练表，不改写 legacy、不触碰生产数据；写操作仅店主（服务端裁决）。
+  // B04/V06 未解除：未知归属进隔离队列、旧额度保留原始单位不臆造兑换、差异单列不抹平。
+  v2MigrationContract: () => call('/api/v2/migration/contract'),
+  /** 只读盘点产出确定性映射计划（不落盘）；fixture_options 仅演练环境可注入故障。 */
+  v2BuildMigrationPlan: (body = {}) => call('/api/v2/migration/plans', { method: 'POST', json: body }),
+  /** 按 03 文档 7.2 顺序 apply 四个批次：identity / product_asset / content / ledger_order。 */
+  v2ApplyMigrationBatch: (batchId, body = {}) => call(
+    `/api/v2/migration/batches/${encodeURIComponent(batchId)}/apply`, { method: 'POST', json: body }),
+  /** T17：只把失败批次置回 pending，attempts/history/maps 不清零不删除；随后再次 apply 续跑。 */
+  v2RerunMigrationBatch: (batchId, body = {}) => call(
+    `/api/v2/migration/batches/${encodeURIComponent(batchId)}/rerun`, { method: 'POST', json: body }),
+  /** 四类对账：文件 / 引用 / 余额 / 权益，差异单列 discrepancies 不抹平。 */
+  v2VerifyMigration: (body = {}) => call('/api/v2/migration/verify', { method: 'POST', json: body }),
+  /** 增量切换演练：仅四类对账 balanced 时记录切换点，不触碰生产数据。 */
+  v2SimulateMigrationCutover: (body = {}) => call('/api/v2/migration/cutover', { method: 'POST', json: body }),
+  /** T18 回滚：切换后已有新写时 backup_restore_forbidden:true，禁止盲恢复旧备份。 */
+  v2PlanMigrationRollback: (body = {}) => call('/api/v2/migration/rollback', { method: 'POST', json: body }),
+  v2ListMigrationJobs: () => call('/api/v2/migration/jobs'),
+  v2GetMigrationJob: jobId => call(`/api/v2/migration/jobs/${encodeURIComponent(jobId)}`),
+  v2ListMigrationMaps: (jobId, status) => {
+    const params = new URLSearchParams();
+    if (jobId) params.set('job_id', jobId);
+    if (status) params.set('status', status);
+    const query = params.toString() ? `?${params.toString()}` : '';
+    return call(`/api/v2/migration/maps${query}`);
+  },
+  v2ListMigrationQuarantine: jobId => call(
+    `/api/v2/migration/quarantine${jobId ? `?job_id=${encodeURIComponent(jobId)}` : ''}`),
+  v2ListMigrationCheckpoints: jobId => call(
+    `/api/v2/migration/checkpoints${jobId ? `?job_id=${encodeURIComponent(jobId)}` : ''}`),
+  v2ListMigrationReports: () => call('/api/v2/migration/reports'),
+  v2GetMigrationReport: reportId => call(
+    `/api/v2/migration/reports/${encodeURIComponent(reportId)}`),
 };

@@ -77,6 +77,9 @@ const TABLES = Object.freeze([
   // credit_lots 及 W01–W08 各表并存，旧数据缺表按空表补齐，不 bump schema_version）。
   'v2_plan_versions', 'v2_subscription_orders', 'v2_payment_events',
   'v2_entitlements', 'v2_reconciliation_reports',
+  // V2-W10：P0-09 迁移演练（作业 / ID 映射 / 批次断点 / 四类对账报告）。
+  // 只写演练表，不改写 legacy、不写业务 V2 表；旧数据缺表按空表补齐，不 bump schema_version。
+  'v2_migration_jobs', 'v2_migration_maps', 'v2_migration_checkpoints', 'v2_migration_reports',
 ]);
 const EMPTY_DATA = () => ({
   schema_version: 1,
@@ -110,6 +113,7 @@ const EMPTY_DATA = () => ({
   v2_production_jobs: {}, v2_generation_records: {}, v2_review_reports: {}, v2_production_outputs: {},
   v2_plan_versions: {}, v2_subscription_orders: {}, v2_payment_events: {},
   v2_entitlements: {}, v2_reconciliation_reports: {},
+  v2_migration_jobs: {}, v2_migration_maps: {}, v2_migration_checkpoints: {}, v2_migration_reports: {},
 });
 
 function normalize(raw) {

@@ -152,6 +152,25 @@ import {
   listEntitlements as v2ListEntitlements,
   v2SandboxPaymentProvider as v2MakeSandboxPaymentProvider,
 } from './v2/subscription.mjs';
+// V2-W10：P0-09 存量迁移演练（映射计划 / 批次断点 / 四类对账 / T17 重跑 / T18 回滚）。
+// 全部加 v2 前缀别名，避免与 createApi 内部同名函数/常量冲突（同 W06–W09 口径）。
+import {
+  migrationContract as v2MigrationContract,
+  sampleLegacyFixture as v2MakeMigrationFixture,
+  buildMigrationPlan as v2BuildMigrationPlan,
+  applyMigrationBatch as v2ApplyMigrationBatch,
+  rerunMigrationBatch as v2RerunMigrationBatch,
+  verifyMigration as v2VerifyMigration,
+  simulateCutover as v2SimulateCutover,
+  planRollback as v2PlanRollback,
+  getMigrationJob as v2GetMigrationJob,
+  listMigrationJobs as v2ListMigrationJobs,
+  listMigrationMaps as v2ListMigrationMaps,
+  listQuarantine as v2ListMigrationQuarantine,
+  listMigrationCheckpoints as v2ListMigrationCheckpoints,
+  getMigrationReport as v2GetMigrationReport,
+  listMigrationReports as v2ListMigrationReports,
+} from './v2/migration.mjs';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, assertLoginAllowed, clearAuthFailures, clearedSessionCookie,
   clientIp, createSession, findSession, makeAccountRecord, makeOwnerMember, makeTenantRecord,
@@ -755,6 +774,13 @@ export function createApi({
     // 不复制任何前置鉴权旁路（微信真实回调前置验签是 legacy 唯一例外，本包不新增）。
     if (resource === 'v2' && rest[1] === 'subscription') {
       return v2SubscriptionRoute(ctx, req, rest, method, send);
+    }
+    // V2-W10：P0-09 存量迁移演练（模拟 legacy 夹具）。与 W01–W09 一样走统一主链
+    // （resolveContext → assertSameOrigin → assertCsrf → requireAction），
+    // 写裁决在端点内 requireV2Operation('dissolve_and_delete')（仅 shop_owner），
+    // 不复制任何前置鉴权旁路；只写 4 张迁移演练表，不改写 legacy、不触碰生产数据。
+    if (resource === 'v2' && rest[1] === 'migration') {
+      return v2MigrationRoute(ctx, req, rest, method, send);
     }
 
     if (resource === 'tenant' && rest.length === 1) {
@@ -9462,6 +9488,182 @@ export function createApi({
       requireSession(ctx);
       const result = await store.read(data => v2ListEntitlements(data, tenantId, { limit: v2W09Limit(query) }));
       return send(200, { module: 'V2-W09', testing: true, ...result });
+    }
+
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+  }
+
+  // ==================== V2.0 W10：P0-09 存量迁移演练（T17 / T18 / 四类对账） ====================
+  // 与 W01–W09 一样走统一主链；写裁决在端点内 requireV2Operation('dissolve_and_delete')
+  // （矩阵仅 shop_owner 为 true；迁移/回滚属资产归属与不可逆动作，不新增 operation，
+  // 以免改动 W01 契约键集合 test/v2-p0-01.js 的断言）。
+  // route/helper 一律函数声明防 TDZ；写操作沿用 W07/W09 范式：领域函数先 mutate 落盘，
+  // 失败在 mutate 之外抛统一错误体，避免回滚吞掉已写映射 / checkpoint 历史 / 原始证据。
+  // 只写 4 张迁移演练表，不改写 legacy、不写业务 V2 表、不触碰生产 runtime/data.json。
+
+  function v2W10At() {
+    return new Date(clock()).toISOString();
+  }
+
+  /** 模拟 legacy 夹具；故障注入仅在宿主显式 allowScenarioInjection 时生效。 */
+  function v2W10Fixture(body) {
+    const options = allowScenarioInjection ? (body?.fixture_options ?? {}) : {};
+    return v2MakeMigrationFixture({
+      unknownOwner: Boolean(options.unknown_owner),
+      unknownWorkspace: Boolean(options.unknown_workspace),
+      missingVersion: Boolean(options.missing_version),
+      imbalancedOrder: Boolean(options.imbalanced_order),
+      hashMismatch: Boolean(options.hash_mismatch),
+    });
+  }
+
+  function v2W10Plan(body) {
+    return v2BuildMigrationPlan(v2W10Fixture(body), {
+      jobId: body?.job_id ?? undefined, at: v2W10At(),
+    });
+  }
+
+  function v2W10JobId(body, query) {
+    const explicit = query.get('job_id') || body?.job_id;
+    if (explicit) return explicit;
+    const plan = v2W10Plan({});
+    return plan.ok ? plan.job_id : '';
+  }
+
+  function v2W10Limit(query) {
+    return clampInt(Number(query.get('limit')), 1, 200, 100);
+  }
+
+  function v2W10FailDetails(result) {
+    const details = { ...result };
+    delete details.ok;
+    delete details.code;
+    return Object.keys(details).length ? details : undefined;
+  }
+
+  async function v2MigrationRoute(ctx, req, rest, method, send) {
+    const parts = rest.slice(1); // ['migration', <section>, <id?>, <action?>]
+    const section = parts[1];
+    const query = new URL(req.url, 'http://localhost').searchParams;
+    const tenantId = ctx.tenantId;
+    const actorId = ctx.actorId;
+    const at = v2W10At();
+
+    // ---- 契约（只读） ----
+    if (parts.length === 2 && section === 'contract') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      return send(200, { ...v2MigrationContract() });
+    }
+
+    // ---- 映射计划（只读计算，不落盘） ----
+    if (parts.length === 2 && section === 'plans') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'dissolve_and_delete');
+      const body = await readJson(req).catch(() => ({}));
+      const plan = v2W10Plan(body);
+      if (!plan.ok) throw v2Fail(plan.code, undefined, v2W10FailDetails(plan));
+      return send(200, { module: 'V2-W10', testing: true, rehearsal: true, plan });
+    }
+
+    // ---- 批次应用 / 失败重跑（T17） ----
+    if (section === 'batches' && parts.length === 4 && (parts[3] === 'apply' || parts[3] === 'rerun')) {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'dissolve_and_delete');
+      const body = await readJson(req).catch(() => ({}));
+      const plan = v2W10Plan(body);
+      if (!plan.ok) throw v2Fail(plan.code, undefined, v2W10FailDetails(plan));
+      const base = { jobId: plan.job_id, batchId: parts[2], plan, tenantId, actorId, at };
+      const injectFailure = parts[3] === 'apply' && allowScenarioInjection
+        && Boolean(body?.inject_failure);
+      const result = parts[3] === 'apply'
+        ? await store.mutate(data => v2ApplyMigrationBatch(data, { ...base, injectFailure }))
+        : await store.mutate(data => v2RerunMigrationBatch(data, { ...base }));
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W10FailDetails(result));
+      return send(200, { module: 'V2-W10', testing: true, rehearsal: true, ...result });
+    }
+
+    // ---- 四类对账报告 ----
+    if (parts.length === 2 && section === 'verify') {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'dissolve_and_delete');
+      const body = await readJson(req).catch(() => ({}));
+      const plan = v2W10Plan(body);
+      if (!plan.ok) throw v2Fail(plan.code, undefined, v2W10FailDetails(plan));
+      const result = await store.mutate(data => v2VerifyMigration(data, {
+        jobId: plan.job_id, plan, actorId, at,
+      }));
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W10FailDetails(result));
+      return send(200, { module: 'V2-W10', testing: true, rehearsal: true, ...result });
+    }
+
+    // ---- 增量切换 / 回滚演练（T18） ----
+    if (parts.length === 2 && (section === 'cutover' || section === 'rollback')) {
+      requireMethod(method, ['POST']);
+      requireSession(ctx);
+      await requireV2Operation(ctx, 'dissolve_and_delete');
+      const body = await readJson(req).catch(() => ({}));
+      const jobId = v2W10JobId(body, query);
+      const newWrites = section === 'rollback' && Array.isArray(body?.new_writes) ? body.new_writes : [];
+      const result = await store.mutate(data => (section === 'cutover'
+        ? v2SimulateCutover(data, { jobId, actorId, at })
+        : v2PlanRollback(data, { jobId, actorId, at, newWrites })));
+      if (!result.ok) throw v2Fail(result.code, undefined, v2W10FailDetails(result));
+      return send(200, { module: 'V2-W10', testing: true, rehearsal: true, ...result });
+    }
+
+    // ---- 只读查询：作业 / 映射 / 隔离队列 / 断点 / 报告（跨租户一律 404 不泄漏存在性） ----
+    if (parts.length === 2 && section === 'jobs') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListMigrationJobs(data, tenantId, { limit: v2W10Limit(query) }));
+      return send(200, { module: 'V2-W10', testing: true, ...result });
+    }
+    if (parts.length === 3 && section === 'jobs') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetMigrationJob(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W10', ...result });
+    }
+    if (parts.length === 2 && section === 'maps') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListMigrationMaps(data, tenantId, v2W10JobId({}, query), {
+        status: query.get('status') || null, limit: v2W10Limit(query),
+      }));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W10', testing: true, ...result });
+    }
+    if (parts.length === 2 && section === 'quarantine') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListMigrationQuarantine(data, tenantId, v2W10JobId({}, query)));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W10', testing: true, ...result });
+    }
+    if (parts.length === 2 && section === 'checkpoints') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListMigrationCheckpoints(data, tenantId, v2W10JobId({}, query)));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W10', testing: true, ...result });
+    }
+    if (parts.length === 2 && section === 'reports') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2ListMigrationReports(data, tenantId, { limit: v2W10Limit(query) }));
+      return send(200, { module: 'V2-W10', testing: true, ...result });
+    }
+    if (parts.length === 3 && section === 'reports') {
+      requireMethod(method, ['GET', 'HEAD']);
+      requireSession(ctx);
+      const result = await store.read(data => v2GetMigrationReport(data, tenantId, parts[2]));
+      if (!result.ok) throw v2Fail(result.code);
+      return send(200, { module: 'V2-W10', ...result });
     }
 
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');

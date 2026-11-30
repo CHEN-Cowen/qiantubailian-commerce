@@ -283,6 +283,31 @@ export const SUBSCRIPTION_ERROR_CATALOG = Object.freeze({
   SUBSCRIPTION_RECONCILIATION_NOT_FOUND: Object.freeze({ status: 404, action: '确认对账报告 ID 或返回报告列表重新选择', retryable: false }),
 });
 
+/**
+ * W10：P0-09 存量迁移演练的业务错误码（04 第 3 节 P0-09 / T17 / T18；03 第 7 节）。
+ * 与 R10 十三码及 W02–W09 扩展码分表登记，**不改 ERROR_CATALOG 的 R10 十三码键集合**；
+ * `MIGRATION_INCOMPLETE`（R10 已登记 409）复用不重复登记。生产数据/真实收款/未冻结
+ * 兑换相关拒绝一律 retryable:false，避免客户端反复重试到未授权通道。
+ */
+export const MIGRATION_ERROR_CATALOG = Object.freeze({
+  MIGRATION_SOURCE_INVALID: Object.freeze({ status: 422, action: '提供结构合法的模拟 legacy 夹具（JSON 对象）后重试', retryable: true }),
+  MIGRATION_FIXTURE_INVALID: Object.freeze({ status: 422, action: '夹具文件必须是可解析的 JSON 对象，且不得冒充真实存量数据', retryable: true }),
+  MIGRATION_PLAN_MISMATCH: Object.freeze({ status: 409, action: '映射计划与该作业绑定的源快照不一致，请重新生成计划或换用作业 ID', retryable: false }),
+  MIGRATION_BATCH_NOT_FOUND: Object.freeze({ status: 404, action: '确认批次 ID（identity / product_asset / content / ledger_order）', retryable: false }),
+  MIGRATION_BATCH_NOT_RERUNNABLE: Object.freeze({ status: 409, action: '只有失败批次可重跑；已成功批次不重复写映射', retryable: false }),
+  MIGRATION_CHECKPOINT_NOT_FOUND: Object.freeze({ status: 404, action: '先对该批次执行 apply 生成断点，再发起重跑', retryable: false }),
+  MIGRATION_JOB_NOT_FOUND: Object.freeze({ status: 404, action: '确认迁移作业 ID 或返回作业列表重新选择', retryable: false }),
+  MIGRATION_JOB_STATE_INVALID: Object.freeze({ status: 409, action: '当前作业状态不允许该操作，请按计划→批次→校验→切换顺序执行', retryable: false }),
+  MIGRATION_BATCHES_INCOMPLETE: Object.freeze({ status: 409, action: '仍有批次未完成，先按 03 文档 7.2 顺序应用全部批次再校验', retryable: true }),
+  MIGRATION_REPORT_NOT_FOUND: Object.freeze({ status: 404, action: '确认对账报告 ID 或返回报告列表重新选择', retryable: false }),
+  MIGRATION_REPORT_REQUIRED: Object.freeze({ status: 409, action: '先执行四类对账生成报告，再演练增量切换', retryable: true }),
+  MIGRATION_DISCREPANCIES_UNRESOLVED: Object.freeze({ status: 409, action: '对账报告存在未解释差异，差异单列不抹平；先核对文件/引用/余额/权益再切换', retryable: false }),
+  MIGRATION_EXCHANGE_RATE_FORBIDDEN: Object.freeze({ status: 409, action: 'V06 未冻结，禁止臆造旧额度兑换比率或清零余额', retryable: false }),
+  MIGRATION_PRODUCTION_DIR_FORBIDDEN: Object.freeze({ status: 403, action: '迁移演练只能作用于隔离的 v2-migration-rehearsal 目录，生产数据目录属未授权项', retryable: false }),
+  MIGRATION_REAL_DATA_FORBIDDEN: Object.freeze({ status: 403, action: '本地无存量样本，演练只接受构造的模拟 legacy 夹具；生产迁移需 B04 独立上线授权', retryable: false }),
+  MIGRATION_CUTOVER_NOT_REHEARSAL: Object.freeze({ status: 403, action: '真实灰度切换与上线开关属未授权项，本包只做隔离演练', retryable: false }),
+});
+
 /** 未登记的错误码（含 INTERNAL_ERROR / FORBIDDEN 等通用码）统一回退，不猜测语义。 */
 export const UNKNOWN_ERROR_FALLBACK = Object.freeze({
   status: 500,
@@ -302,6 +327,7 @@ export function lookupErrorCode(code) {
   if (Object.hasOwn(WORKER_ERROR_CATALOG, code)) return WORKER_ERROR_CATALOG[code];
   if (Object.hasOwn(PRODUCTION_ERROR_CATALOG, code)) return PRODUCTION_ERROR_CATALOG[code];
   if (Object.hasOwn(SUBSCRIPTION_ERROR_CATALOG, code)) return SUBSCRIPTION_ERROR_CATALOG[code];
+  if (Object.hasOwn(MIGRATION_ERROR_CATALOG, code)) return MIGRATION_ERROR_CATALOG[code];
   return UNKNOWN_ERROR_FALLBACK;
 }
 

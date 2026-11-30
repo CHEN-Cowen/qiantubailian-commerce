@@ -97,20 +97,38 @@
 - 切换后尚无新写：可回原入口并恢复队列处理。
 - 切换后已有新订单/任务/权益写：**禁止简单恢复旧备份**；先暂停新写与发放，导出切换后增量，按唯一 ID 回放/补偿或保留新账本路由，核对订单与余额后才回切；不具备安全反向兼容时优先修复前进。
 
-## 命令占位（待实现，当前为空）
+## 演练命令（W10 已实现 `scripts/v2-migrate.mjs`，2026-11-30）
 ```
-# 演练（模拟夹具，不触碰 runtime/data.json 生产数据）
+# 演练（模拟夹具，隔离目录；不触碰 runtime/data.json 生产数据）
 QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --plan
 QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --apply --batch <id>
 QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --verify
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --all
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --report
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rerun --batch <id>
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --cutover
+QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollback
 ```
-以上脚本本轮尚未创建；创建后在此登记实际命令、映射表、校验输出与证据位置。`scripts/v2-migrate.mjs` 属 W/P0-09 范围。
+- CLI 支持 `--plan/--all/--apply --batch/--rerun/--verify/--report/--jobs/--maps/--quarantine/--checkpoints/--cutover/--rollback/--help`，`--fixture <json>` 只接受 JSON 对象模拟夹具；数据目录可由 `--data-dir` 或 `QTB_DATA_DIR` 指定。**`--all` = plan → 四批次 apply → verify → report**，一步生成完整演练证据。
+- **B04 守卫**：数据目录 `path.basename(path.resolve(dir))` 必须以 `v2-migration-rehearsal` 开头，否则返回 `MIGRATION_PRODUCTION_DIR_FORBIDDEN` 403 且**不写任何文件**；输出恒标 `rehearsal:true`/`real_money:false`/`production_data_touched:false`。
+- 实际演练证据：`test/v2-p0-10.js` 第 15 项（隔离目录 `--all` 全链成功、生产目录被守卫拒绝）、VALIDATION.md W10 节、`.workbuddy/memory/2026-11-30.md` 10:52 / 11:16 段。**生产数据迁移/删除/重写、真实灰度切换与恢复演练仍需 B04 独立上线授权，本 CLI 不执行。**
 
 ## W09 增量兼容（2026-11-30，P0-08 订阅支付底座，沙盒口径）
 - **本包未执行任何生产迁移、未改动 `runtime/data.json` 生产数据、未创建 `scripts/v2-migrate.mjs`**（命令占位仍为空，属 P0-09 范围）。W09 只新增 5 张 V2 表 `v2_plan_versions`/`v2_subscription_orders`/`v2_payment_events`/`v2_entitlements`/`v2_reconciliation_reports`，`store.normalize()` 缺表按空表补齐、**不 bump `schema_version`**；旧数据（含 W08 4 表）保持可读，`test/v2-p0-09.js` 已断言 5 表落盘且 `schema_version=1`、W08 表保留。
 - **两套语义并存，不在 W09 做统一映射**：legacy `billing_orders`/`payment_events`/`credit_lots`、`src/credits.mjs` 单单位「张」账本、`src/plans.mjs` 硬编码 5 档价格，与 W09 独立 V2 订阅链 + W04 双单位账本并存。W09 **不读写 legacy 表、不把硬编码价当定价依据**；旧订单/余额/权益的映射、兑换规则、历史订单权益归属（V06）均留待 P0-09 决定后执行。
 - **P0-09 迁移时需新增的对账维度（本包已提供确定性口径，但无存量样本）**：① 订单账（`v2_subscription_orders` 状态/金额/币种/`transaction_id`/冻结 `plan_snapshot`）与 legacy `billing_orders` 映射；② 权益账（W04 `v2_ledger_entries` 双单位 grant/expire + `v2_entitlements` 周期，购买批次 `expires_at:null`、赠点批次独立周期）与 legacy `credit_lots` 单单位余额映射，兑换规则未确认前**保留兼容账目、不臆造兑换**；③ 支付事件账（`v2_payment_events` append-only，含 `notify_rejected`/`reconcile_required`/`refund_settled`）与 legacy `payment_events` 去重映射；④ `v2_reconciliation_reports` 的 `discrepancies` **单列不抹平**，禁止以「迁移调整」无依据填平差异。
 - **真实商业化边界**：V03/V08/B01 未冻结，W09 沙盒金额（宿主注入剖面）**不得作为真实应收/已收/退款或可购买商品的迁移依据**；真实支付回调的持久接收队列、切换后去重处理（本文件第 5 条）需 B01 解除与独立上线授权后演练；生产数据迁移/删除/重写属**未授权项**。
+
+## W10 已落地的迁移演练（2026-11-30，P0-09，**本地模拟 legacy 夹具口径，非生产迁移**）
+- **范围与边界**：新增 `src/v2/migration.mjs`（独立 V2 领域模块）+ `scripts/v2-migrate.mjs`（CLI）+ `test/v2-p0-10.js`（15 项验收）；`src/store.mjs` 增 4 张演练表 `v2_migration_jobs`/`v2_migration_maps`/`v2_migration_checkpoints`/`v2_migration_reports`（`normalize()` 缺表补齐、**不 bump `schema_version`**）；`src/v2/error-contract.mjs` 增 `MIGRATION_ERROR_CATALOG` 16 码接入 `lookupErrorCode`（R10 十三码不变）；`src/api.mjs` 14 个 `/api/v2/migration/*` 端点（统一主链 + `requireV2Operation('dissolve_and_delete')` 仅店主）；`frontend/api.js` 14 封装；`package.json` 54→55 文件。**只写 4 张演练表，不写业务 V2 表、不改写 legacy、不触碰 `runtime/data.json`**；所有产出恒 `rehearsal:true`/`real_money:false`/`production_data_touched:false`。
+- **只读盘点与版本化映射计划**：`buildMigrationPlan` 按 03 文档 7.1 七类旧数据 + 7.2 四批次顺序（identity → product_asset → content → ledger_order）生成计划，`source_snapshot_hash` + `MIGRATION_RULE_VERSION='v2-migration-rehearsal.1'`；`resolveOwner` 沿 `REFERENCE_RULES` 引用链间接确认归属（legacy 大量表不自带 `tenant_id`），整链不可解析才进隔离队列；缺字段 `unknown`、缺失版本引用 `legacy_unresolved`；旧额度保留 `legacy_unit` + `exchange_rate:null` + `deferred_until_V06_frozen`；文件只核 `sha256`、`private_file_copied:false`。映射目标 ID `v2mig:<namespace>:<source_id>` 只落演练表。
+- **反向兼容读取**：`readLegacyCompatible` 对缺表/缺字段旧数据返回 `unknown`/`legacy_unresolved`，不补造历史事实；`test/v2-p0-10.js` 断言 4 表补齐且 `schema_version=1`、W08/W09 表保留。
+- **T17 失败重跑**：`applyMigrationBatch` checkpoint 幂等（已 `applied` 返回 `idempotent` 不重复写映射）；`injectFailure` 作为正常业务结果落盘 `state:'failed'` 并保留已写映射/history/原始证据（沿用 W07 `EXPORT_FAILED` / W09 D57 范式，**不在 `store.mutate` 内抛错**，避免整体回滚吞掉证据）；`rerunMigrationBatch` 把 failed 置回 pending，但不清零 `attempts`/`history`/`maps`、不伪造半份结论。
+- **四类对账报告**：`verifyMigration` 逐笔核对文件哈希、版本引用闭合、各原始单位余额、已购权益/订单；差异单列 `discrepancies` **不抹平**、不以「迁移调整」填平；`balanced` 仅无差异时为 true；报告幂等且标 `rehearsal:true`。`sampleLegacyFixture` 可注入 `unknownOwner`/`unknownWorkspace`/`missingVersion`/`imbalancedOrder`/`hashMismatch` 形成可复查差异证据。
+- **T18 增量切换与回滚**：`simulateCutover` 仅 `balanced` 时记录切换点，差异未解一律 `MIGRATION_DISCREPANCIES_UNRESOLVED` 409；`planRollback` 按本文「回滚」三情形裁决，切换后已有新写时 `backup_restore_forbidden:true`、导出增量按唯一 ID 回放/补偿、核对订单与余额后才回切且**不改 `job.state`**，禁止盲恢复旧备份。
+- **权限与守卫**：HTTP 统一主链 + `requireV2Operation('dissolve_and_delete')`（仅 `shop_owner`=A，不新增 `V2_OPERATIONS` 以免改变 W01 契约键集合）；未认证 401、CSRF 拒绝、跨租户 404 不泄漏存在性；CLI 数据目录 basename 必须以 `v2-migration-rehearsal` 开头，否则 `MIGRATION_PRODUCTION_DIR_FORBIDDEN` 403 且不写任何文件；`--fixture` 只接受 JSON 对象模拟夹具。
+- **证据**：`test/v2-p0-10.js` **15/15**（首跑 10/15：修 1 个真实实现缺口 `resolveOwner` + 1 个测试夹具 `d_bad` 后复跑全绿，未删测试未降断言）；三组受影响回归 **574 项 / 573 pass / 0 fail / 1 skipped**（G1 20 / G2 17 / G3 18 = 55 文件全量清单，三组 `EXIT=0`、`not ok` 行 0、无 `hookFailed`）。详见 VALIDATION.md W10 节与 `.workbuddy/memory/2026-11-30.md` 10:52 / 10:56 / 11:08 / 11:16 段。
+- **未执行（B04 未授权项）**：生产数据迁移/删除/重写、真实存量样本盘点与对账、真实灰度读新库/双读比较、写冻结与任务排空、支付 webhook 持久接收队列与切换后去重、真实备份点/最后事件号与旧库只读兼容路由、观察窗与回滚时限、生产恢复演练、真实统一映射写入业务表。**本地演练不得冒充生产迁移或恢复演练。**
 
 ## 兼容与回退约束
 - 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
