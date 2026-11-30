@@ -253,3 +253,16 @@
 | 既有阻塞项 V01–V08 / B01–B04 | **状态不变：全未解除** | `p0_exit_reachable:false` |
 
 **如实边界（W16，不得宣称已解决）**：① 只做故障注入验证，**不修复** `store` 跨进程一致性（登记 W16-R1..R4，留独立工作包与逐次授权）；② **不宣称**多进程部署安全、不宣称 T11 在长驻多进程下成立、不宣称 W12-R2 已解除；③ 单进程一次性全量 **608 项**不是并发边界证据；④ **未验证**：`async-worker.mjs` `claimJob` 并发竞态、`writeFile/rename` 中途崩溃、EPERM 重试与跨进程交错、`putBlob` 竞态、真实生产多进程部署与网络分区；⑤ W16 **零实现文件改动**，仓库内仅六份文档更新；⑥ 落盘只有一份 capture 是「后写覆盖先写」的 lost update 结果，**不是** `uniqueOperationKey` 幂等保护的胜利。
+
+## W17 后的状态更新（W14-R2 / W15-R3 转让历史 append-only 只读时间线；本节优先于上方表格对应行）
+
+| 需求 / 条目 | W17 后状态 | 证据 |
+|---|---|---|
+| 02-PRD R02「至少一名店主，转让需目标接受成功后再撤旧店主权限」 | 转让 API（W14）与 UI 入口（W15）已闭环；**W17 补齐「历史可见性」**：`ownerTransferView` 补白名单只读 `history`（仅 event/at/by），既有 GET `/api/v2/workspace/owner-transfer` 每条转让带 append-only 事件链（created→accepted/rejected/revoked），与落盘逐项一致；店主切换后新店主可见完整历史 | `test/v2-p0-17.js` 4/4（HTTP 全链 7 事件与落盘逐项比对）；走查 W7/W18 |
+| 02-PRD R12「成员/账单权益」通用要求「禁止…空按钮和虚构余额」 | 时间线**只读**：零控件（ol 与每 li 无 button/input/select/[data-action]）、不编造事件（未知 event 原样透出）、失败态按 R10 统一错误体渲染并与「无历史」明确区分、不回显明文凭证/`token_hash` | 走查 22/22（W9/W10/W11/W14/W20）；`test/v2-p0-17.js` C1 白名单断言 |
+| BLOCKERS W14-R2「转让历史列表页与批量操作」 / W15-R3「批量操作 / 支付待核实界面明细」 | **仅「历史时间线」子切片闭环、两项均未完全解除**：批量撤销/转让与支付待核实明细 02-PRD 未定义语义，需产品确认，不擅自编造 | 本节 + BLOCKERS W17 节 |
+| R10 十三码 / `V2_OPERATIONS` / 端点 / 业务表 / `schema_version` / `ERROR_CATALOG` | **零新增**：唯一后端改动是 `ownerTransferView` 视图纯函数补只读字段；不新增端点/表/错误码、不 bump `schema_version`（仍 1） | `git diff --stat`（5 个 ` M` + 1 个 `??`） |
+| `package.json` 测试清单 | **59 → 60**（末位 `test/v2-p0-17.js`；W12/W16 编号空缺不补造） | `package.json:13` |
+| 既有阻塞项 V01–V08 / B01–B04 | **状态不变：全未解除** | `p0_exit_reachable:false` |
+
+**如实边界（W17，不得宣称已解决）**：① `ownerTransferView` 补字段**不是零后端改动**（改了一个视图纯函数），不得宣称纯前端增量；② 只闭环「历史时间线」子切片，**不宣称 W14-R2 / W15-R3 完全解除**（通知/批量/支付明细/多店主仍未做）；③ 读屏器/真机/跨浏览器未验证；④ `store` 跨进程一致性缺口（W16-R1..R4）未修复。

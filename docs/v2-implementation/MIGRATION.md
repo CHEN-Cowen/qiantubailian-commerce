@@ -195,3 +195,12 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - **回退步骤**：纯文档回退——移除六份记录中的 W16 章节即可；仓库外 `outputs/w16-validation/` 证据与脚本删除即可，**不影响任何运行时状态、不需要数据回退**。
 - **契约兼容**：`STATIC_FILES` / `/readyz` / `continuityContract()` 页面清单 / R10 十三码 / `schema_version` 全部不变；既有测试（59 文件 608 项）未重跑，因零实现改动、零测试清单变更。
 - **未执行项不变**：生产数据迁移 / 删除 / 重写、真实灰度切换、生产监控与备份恢复演练、真实支付 / 真实套餐上架（B01/V03/V08）、真实多进程部署与网络分区验证均属 **B04 / 未冻结 V/A 未授权项**。W16 **不得**冒充「生产部署演练」或「并发边界已修复」。
+
+## W17（2026-11-30，W14-R2 / W15-R3 转让历史 append-only 只读时间线）
+
+- **零数据迁移**：不新增表、不改 `TABLES` / `EMPTY_DATA()`、不 bump `schema_version`（仍 1）、不写任何业务 V2 表。新增测试与浏览器走查均使用 `os.tmpdir()` 独立临时目录（测试每例独立 mkdtemp、走查 storeDir 与 Chrome profile 运行后删除）；**不触碰 `runtime/data.json`、不触碰任何仓库数据文件**。
+- **实现改动面（本地待提交）**：5 个 ` M`（`src/v2/identity.mjs` 视图纯函数补只读字段、`frontend/v2.html`、`frontend/v2-members.js`、`frontend/v2-console.css`、`package.json` 清单 59→60）+ 1 个 `??`（`test/v2-p0-17.js`）；**不新增端点/错误码/`V2_OPERATIONS`，不改任何写路径**（`owner_transfers` 表与 accept/reject/revoke 的 history 追加逻辑均为 W14 既有实现，零改动）。
+- **API 兼容**：`GET /api/v2/workspace/owner-transfer` 及 start/revoke/accept/reject 响应中的 transfer 对象**新增只读字段 `history`**（仅 event/at/by 三键）——向后兼容的纯增量，既有消费者不读该字段不受影响；**绝不回显 `token_hash` 或明文凭证**（C1 白名单断言 + 走查 W11/W20 双重验证）。
+- **回退步骤**：`git checkout -- src/v2/identity.mjs frontend/v2.html frontend/v2-members.js frontend/v2-console.css package.json` + 删除 `test/v2-p0-17.js` + 清单回 59 即可；前端回退为纯代码回退，**不需要任何数据回退**；仓库外 `outputs/w17-validation/` 证据与脚本删除即可。
+- **契约兼容**：`STATIC_FILES`（无新增前端文件）/ `/readyz` / `continuityContract()` 页面清单（仍 8 页、`members_billing` implemented）/ R10 十三码 / `schema_version` 全部不变；一次性全量 60 文件 **612 项 / 611 pass / 0 fail / 1 skipped** 验证零退化。
+- **未执行项不变**：生产数据迁移 / 删除 / 重写、真实灰度切换、生产监控与备份恢复演练、真实支付 / 真实套餐上架（B01/V03/V08）、`store` 跨进程一致性修复（W16-R1..R4）均属 **B04 / 未冻结 V/A 未授权项**。W17 **不得**冒充「生产上线切片」或「并发边界修复」。

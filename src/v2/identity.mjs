@@ -317,9 +317,18 @@ export function ownerTransferStatus(transfer, at = new Date()) {
   return 'pending';
 }
 
-/** 对外视图：绝不返回 token_hash / 明文凭证。 */
+/**
+ * 对外视图：绝不返回 token_hash / 明文凭证。
+ * W17：附既有 append-only 事件链供成员页只读时间线展示；白名单仅透出 event/at/by 三键，
+ * 即使落盘 history 元素未来被塞入其它字段也不会外泄。未知 event 原样透出，不编造、不补全。
+ */
 export function ownerTransferView(transfer, at = new Date()) {
   if (!transfer) return null;
+  const history = (Array.isArray(transfer.history) ? transfer.history : []).map(entry => ({
+    event: entry?.event ?? null,
+    at: entry?.at ?? null,
+    by: entry?.by ?? null,
+  }));
   return {
     id: transfer.id,
     tenant_id: transfer.tenant_id,
@@ -333,6 +342,7 @@ export function ownerTransferView(transfer, at = new Date()) {
     accepted_at: transfer.accepted_at,
     rejected_at: transfer.rejected_at,
     revoked_at: transfer.revoked_at,
+    history,
   };
 }
 

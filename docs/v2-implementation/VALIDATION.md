@@ -468,3 +468,20 @@ NOT_OK=0     HOOK_FAILED=0
 - **仓库零改动核对（实测）**：`git status -sb` 仅 `?? audit-report/`、`?? audit-work/`；`git diff --stat` 空；`git diff --cached --name-only` 空；HEAD 仍 `91a450c7fcb1415ba41949783117913b7d477f50`。**W16 未改动任何实现/测试/依赖，未新增测试文件，不改 `package.json` 测试清单（仍 59 文件）**，因此**无需重跑一次性全量**（零实现改动）。
 - **结论**：T11 领域规则在「单进程内」与「顺序跨进程 + 每进程重启重读磁盘」下成立；`src/store.mjs` 的跨进程一致性**不保证**，根因是 `init()` 一次性读盘 + 全量覆盖式 `persist` + 无跨进程互斥/CAS。按预定策略**不擅自大改核心存储**，如实记未通过 / 未修复并登记 W16-R1..R4。
 - **未验证 / 不宣称**：真实生产多进程部署、`writeFile/rename` 中途崩溃、EPERM/EACCES/EBUSY/EAGAIN 重试与跨进程交错、`async-worker.mjs` `claimJob` 并发竞态、`putBlob` 竞态、网络分区与时钟漂移、读屏器/真机/跨浏览器、真实模型/真实支付/生产迁移与恢复演练；单进程一次性全量 608 项**不是**并发边界证据。**不宣称**修复跨进程一致性、不宣称多进程部署安全、不宣称 W12-R2 解除、不宣称 P0 出口可达或可生产上线；`rehearsal:true` / `real_money:false` / `production_data_touched:false` / `p0_exit_reachable:false`。
+
+## W17 验证（W14-R2 / W15-R3 转让历史 append-only 只读时间线；2026-11-30，本地未提交）
+
+- **新增测试 `test/v2-p0-17.js`（4 项）**：C1 领域视图白名单（`ownerTransferView` 只透出 event/at/by、塞入 `token_hash`/明文 token/任意字段均不外泄、未知 event 原样透出、无/坏 history 返回空数组）；C3/C4 结构（容器与渲染函数齐全、只读段零控件、失败态与空态分离、R12 契约仍 8 页且 `members_billing` implemented、`ERROR_CATALOG` 十三码不变、`p0_exit_reachable:false`）；C2 HTTP 全链（rejected→revoked→accepted 顺序 + 独立 pending 链，视图 history 与落盘 `data.json` 逐项 deepEqual、共 7 事件具体比对、店主切换后新店主可见完整历史、列表与落盘均无明文凭证、落盘哈希=sha256(token)）；C2 权限（匿名 401、editor 403、跨租户 0 条且逐条无 `token_hash`）。清单 **59→60**。
+- **首跑 17/19 → X52（两处测试断言/夹具错误，实现零改动）→ 复跑 19/19 / EXIT=0**（含既有 W14 9/9 + W15 6/6 零退化，证明视图补 history 字段不影响「不泄漏凭证」类既有断言）。
+- **一次性全量 `npm test`（60 文件）**：**612 项 / 611 pass / 0 fail / 1 skipped**、`PIPE_EXIT=0`、`NOT_OK=0`、`HOOK_FAILED=0`、`duration_ms 255133.6`（既有 608 + 4，零退化；托管 Node v22.22.2-6 + `--test-concurrency=4` + 内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000` + `timeout 900`；日志 `/tmp/w17-full.log`）。**口径**：一次性全量是单进程回归，不是并发边界证据。
+- **真实 Chrome `headless=new` + 零依赖 CDP 走查 22/22 / EXIT=0**（仓库外 `outputs/w17-validation/walkthrough.mjs` 保留以便复查；真实 createApp + TCP 端口 + 临时 storeDir；证据 `walkthrough.json` + 2 张截图，已实际查看非白屏）。三阶段与逐项实测：
+
+| 阶段 | 检查项（节选） | 实测 |
+|---|---|---|
+| A 店主（3 转让/5 事件） | W4 服务端基准 / W5 状态栏 / W6 li 数 / W7 逐项字段 / W9 标签 / W10 只读 / W11 凭证 | 3 转让、5 事件（created×3+rejected+revoked）；状态栏「共 3 条转让记录、3 条附带事件链、5 条 append-only 事件」；li=5 且 event/at/by/transfer 与服务端 JSON 相等（按 at 升序）；标签 3/1/1 不编造；ol 与每 li 零控件；不回显 4 个明文 token/`token_hash` |
+| B accepted 后原店主降 admin | W13 服务端 403 / W14 失败态 / W15 统一错误体 | GET=403 `FORBIDDEN` `manage_admins_transfer`（trace_id 真实出现）；`state=failure`、单条 `li[data-state=failure]`、零伪造事件、状态栏含「不等于无历史」且 li 含「不显示成…无历史」 |
+| C 新店主 B（切空间） | W17 基准 / W18 逐项 / W19 状态栏 / W20 只读与凭证 | 4 转让/8 事件含 1 accepted（eventNames 逐项排序比对）；li=8 逐项 JSON 相等；状态栏「共 4 条转让记录、4 条附带事件链、8 条 append-only 事件」且 accepted 显示「目标接受」；零泄漏零控件 |
+
+- **首跑走查 21/22 → X53（走查断言错配，实现零改动）→ 复跑 22/22**；末次复跑加 `scrollIntoView` 截图定位仍 22/22。
+- **无恒真断言自检**：新增测试与走查全部为具体数字/数组/字符串逐项比对（5/8 事件数、字段四元组 deepEqual、标签计数 3/1/1、403 code/operation、token 泄漏=false），无 `assert.ok(true)` 类空断言；`X52`/`X53` 修的均为断言/夹具且断言强度不降反升。
+- **未验证 / 不宣称**：读屏器实测、真机触摸、跨浏览器（本环境仅真实 Chrome headless）；`store` 跨进程一致性（W16-R1..R4 未修复）；通知/批量/支付明细语义未定义未实现。**不宣称** W14-R2/W15-R3 完全解除、R12 全部完成、P0 出口可达或可生产上线；`rehearsal:true` / `real_money:false` / `production_data_touched:false` / `p0_exit_reachable:false`。

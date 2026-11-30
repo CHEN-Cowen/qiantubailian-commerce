@@ -30,6 +30,10 @@ const INVITE_STATUS_LABELS = Object.freeze({
 const TRANSFER_STATUS_LABELS = Object.freeze({
   pending: '待目标接受', accepted: '已接受', rejected: '已拒绝', revoked: '已撤销', expired: '已过期',
 });
+/** W17：append-only 事件标签。未知事件原样显示，不编造、不补全。 */
+const TRANSFER_EVENT_LABELS = Object.freeze({
+  created: '发起转让', accepted: '目标接受', rejected: '目标拒绝', revoked: '店主撤销',
+});
 const UNIT_FALLBACK_LABELS = Object.freeze({ creation_point: '创作点', hd_download: '高清下载次数' });
 const MANAGE_ROLES = new Set(['shop_owner', 'admin']);
 
@@ -356,9 +360,11 @@ async function loadTransfers() {
     const data = await api.listOwnerTransfers();
     state.transfers = data.transfers ?? [];
     renderTransfers();
+    renderTransferTimeline();
   } catch (error) {
     const f = errorFields(error);
     fillEmptyRow(tbody, 6, `转让记录读取失败：${f.code} · ${f.message} · ${f.action}`);
+    renderTransferTimelineFailure(error);
   }
 }
 
@@ -406,6 +412,83 @@ function renderTransfers() {
     tbody.append(tr);
   }
   renderTransferTargets();
+}
+
+/**
+ * W17：append-only 转让历史只读时间线。
+ * - 事件只来自 state.transfers（服务端 GET 端点返回的 history），按 at 升序展示；
+ * - 不新增/修改/删除事件，不本地推算状态，不虚构记录，不回显凭证；
+ * - 未知 event 原样显示，不编造标签；无 history 或空列表走明确空态；
+ * - 读取失败走 R10 统一错误体，绝不显示成「无历史」。
+ */
+function collectTransferEvents() {
+  const events = [];
+  for (const transfer of state.transfers) {
+    const history = Array.isArray(transfer.history) ? transfer.history : [];
+    for (const entry of history) {
+      events.push({
+        event: entry?.event ?? '',
+        at: entry?.at ?? '',
+        by: entry?.by ?? '',
+        transferId: transfer.id ?? '',
+        from: transfer.from_account ?? '',
+        to: transfer.to_account ?? '',
+      });
+    }
+  }
+  events.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  return events;
+}
+
+function renderTransferTimeline() {
+  const out = $('mem-transfer-timeline-out');
+  const list = $('mem-transfer-timeline');
+  list.replaceChildren();
+  const totalTransfers = state.transfers.length;
+  const events = collectTransferEvents();
+  const withHistory = state.transfers.filter(item => Array.isArray(item.history)).length;
+  out.dataset.state = 'ok';
+  setStatus(out,
+    `共 ${totalTransfers} 条转让记录、${withHistory} 条附带事件链、${events.length} 条 append-only 事件；按时间升序只读展示，不提供编辑或批量操作。`, 'ok');
+  if (!events.length) {
+    const li = document.createElement('li');
+    li.dataset.state = 'empty';
+    li.textContent = totalTransfers
+      ? '服务端返回的转让记录未附带事件链（不虚构事件）。'
+      : '服务端未返回转让记录（不虚构历史）。';
+    list.append(li);
+    return;
+  }
+  for (const entry of events) {
+    const li = document.createElement('li');
+    li.dataset.event = entry.event;
+    li.dataset.at = entry.at;
+    li.dataset.by = entry.by;
+    li.dataset.transfer = entry.transferId;
+    const at = document.createElement('time');
+    at.dateTime = entry.at;
+    at.textContent = entry.at || '时间未提供';
+    const label = TRANSFER_EVENT_LABELS[entry.event] ?? (entry.event || '未标注事件');
+    li.append(at, document.createTextNode(` · ${label} · 操作者 ${shortAccount(entry.by)}`));
+    const ref = document.createElement('span');
+    ref.className = 'mono';
+    ref.textContent = ` · 转让 ${entry.transferId || '未提供'}（${shortAccount(entry.from)} → ${shortAccount(entry.to)}）`;
+    li.append(ref);
+    list.append(li);
+  }
+}
+
+/** 读取失败：按 R10 统一错误体逐字段渲染，明确区别于「无历史」。 */
+function renderTransferTimelineFailure(error) {
+  const out = $('mem-transfer-timeline-out');
+  const list = $('mem-transfer-timeline');
+  out.dataset.state = 'failure';
+  renderError(out, error, '转让历史读取失败（不等于无历史，不虚构事件）');
+  list.replaceChildren();
+  const li = document.createElement('li');
+  li.dataset.state = 'failure';
+  li.textContent = '服务端事件链未返回：本次读取失败，按上方统一错误体处理，不显示成「无历史」。';
+  list.append(li);
 }
 
 /** 转让目标只能是本空间既有 admin/editor 成员；不虚构「邀请即转让」。 */

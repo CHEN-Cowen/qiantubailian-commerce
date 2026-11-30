@@ -175,6 +175,10 @@
             <thead><tr><th scope="col">发起人</th><th scope="col">目标</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">过期时间</th><th scope="col">操作</th></tr></thead>
             <tbody id="mem-transfers-body"><tr><td colspan="6">读取中。</td></tr></tbody>
           </table>
+          <h4 class="subhead">转让历史（append-only，只读）</h4>
+          <p class="panel-lead">每条转让的事件链来自服务端记录，按时间顺序逐条展示；页面不新增、不修改、不删除任何事件。此视图仅作审计追溯，不提供编辑、批量、通知或支付明细操作。</p>
+          <div id="mem-transfer-timeline-out" class="status">读取中。</div>
+          <ol id="mem-transfer-timeline" class="timeline" aria-live="polite"></ol>
           <div class="field">
             <label for="mem-tx-id">转让 ID（目标账户本人在此接受或拒绝）</label>
             <input type="text" id="mem-tx-id" autocomplete="off" placeholder="otr_…">
@@ -206,7 +210,7 @@
           <div id="mem-billing-out" class="status">读取中。</div>
         </div>
 
-        <p class="honest-note">本页只接通 R12「成员/账单权益」一个页面：价格、赠送点与有效期仍属 V03/V08 未冻结项，支付为沙盒口径；转让无站内/邮件通知（W14-R1 未做），归档与转让的批量操作未提供。</p>
+        <p class="honest-note">本页只接通 R12「成员/账单权益」一个页面：价格、赠送点与有效期仍属 V03/V08 未冻结项，支付为沙盒口径；转让历史为 append-only 只读视图（W17），不含站内/邮件通知（W14-R1 未做）、归档与转让的批量操作、支付待核实明细与多店主语义。</p>
       </section>
 
       <section class="panel" id="panel-rollout" aria-labelledby="h-rollout">
