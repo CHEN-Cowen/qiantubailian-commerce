@@ -52,6 +52,18 @@ export const IDENTITY_ERROR_CATALOG = Object.freeze({
   MEMBER_SELF_ELEVATION: Object.freeze({ status: 403, action: '管理员不能提升自己，请由店主操作', retryable: false }),
   MEMBER_LAST_OWNER: Object.freeze({ status: 409, action: '先完成店主转让，再移除原店主', retryable: false }),
   SESSION_REVOKED: Object.freeze({ status: 401, action: '成员权限已撤销，请重新登录或联系空间管理员', retryable: false }),
+  // W14 / W02-R2：店主转让完整流程（PRD R02「至少一名店主，转让需目标接受成功后再撤旧店主权限」）
+  TRANSFER_ALREADY_PENDING: Object.freeze({ status: 409, action: '已有待接受的店主转让，先撤销或等待目标处理后重新发起', retryable: false }),
+  TRANSFER_NOT_FOUND: Object.freeze({ status: 404, action: '确认转让 ID 或由店主重新发起转让', retryable: false }),
+  TRANSFER_TARGET_NOT_MEMBER: Object.freeze({ status: 422, action: '先把目标账户邀请为店铺成员（管理员/编辑人员），再发起转让', retryable: true }),
+  TRANSFER_SELF_FORBIDDEN: Object.freeze({ status: 422, action: '选择另一名店铺成员作为新的店主', retryable: true }),
+  TRANSFER_INVALID_TOKEN: Object.freeze({ status: 403, action: '使用店主提供的完整转让凭证接受', retryable: false }),
+  TRANSFER_IDENTITY_MISMATCH: Object.freeze({ status: 403, action: '仅被指定的目标账户本人可接受或拒绝该转让', retryable: false }),
+  TRANSFER_EXPIRED: Object.freeze({ status: 410, action: '转让已过期，请由店主重新发起', retryable: false }),
+  TRANSFER_REJECTED: Object.freeze({ status: 410, action: '该转让已被目标拒绝，请由店主重新发起', retryable: false }),
+  TRANSFER_REVOKED: Object.freeze({ status: 410, action: '该转让已被店主撤销', retryable: false }),
+  TRANSFER_STALE: Object.freeze({ status: 409, action: '发起人或目标成员状态已变化，请重新发起转让', retryable: false }),
+  TRANSFER_NOT_PENDING: Object.freeze({ status: 409, action: '该转让已结束，不能重复处理', retryable: false }),
 });
 
 /**

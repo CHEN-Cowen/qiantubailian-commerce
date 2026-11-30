@@ -238,3 +238,22 @@ A01 三轮口径；A02 店铺邀请过期策略（W02 默认 7 天、可按 `inv
 | X47 | 仓库外联调脚本 `w13-live-check.mjs` 首跑 11/16 报 FAIL | 我的 `rec()` 辅助函数把所有非 2xx 一律当失败，而本轮**预期的负向用例**本身就是 409/404/401（`VERSION_HAS_DEPENDENTS`、`RESTORE_VERSION_ARCHIVED`、`VERSION_NOT_ARCHIVED`、`RESTORE_VERSION_NOT_FOUND`、`UNAUTHENTICATED`）。若不辨明会误判实现把成功路径也拒了 | **修联调脚本的判定方法**：`rec()` 增加 `expected` 状态参数，负向用例显式传 409/404/401；复跑 16/16、`EXIT=0`。未改动任何实现，脚本运行后删除、不入库 |
 
 **W13 追加待冻结/未验证**：W13 只补齐 W03-R4「归档版本无法解除归档」这一个缺口，**不解除任何阻塞项**。V01–V08/B01–B04 仍全未解除，`p0_exit_reachable:false` 不变；真实上线开关/灰度切换/生产监控/生产迁移与恢复演练（B04）、P0 端到端矩阵及阻塞项清零、R12 八个页面完整实现与 legacy 贯通、V2 与 legacy 统一语义、独立多写进程/进程级崩溃恢复/多进程事务并发边界、读屏器实测/真机触摸/跨浏览器验证仍未解除或验证。**不得把「归档可解除」改写为「归档生命周期完整」或「P0 出口可达」**；解除归档**不是**版本回滚、**不是**记录重建、**不放开**物理删除闸口。
+
+## W14 决策登记（W02-R2 店主转让完整流程；2026-11-30 16:25）
+
+| ID | 决策 | 理由 | 落地 |
+|---|---|---|---|
+| D96 | **转让 = 目标接受后「角色互换」：目标升 `shop_owner`，原店主降 `admin`（`role` 兼容值 `reviewer`），不删除原店主成员行、不迁移店铺资产与任务归属；本包不改变 W02 已有的「恰一名店主」不变量，因此 `owner_count` 保持 1（另一侧由 `MEMBER_LAST_OWNER` 409 阻止移除最后一名店主）** | 02-PRD R02 只要求「至少一名店主，转让需目标接受成功后再撤旧店主权限」，未定义「撤权」是否等于移除成员。降级可精确满足「撤店主权限」，同时不臆造资产迁移、不让原店主失去店铺访问（比直接移除更保守、可回退、无数据归属歧义） | `src/api.mjs` `ownerTransferDecisionRoute`；`OWNER_TRANSFER_DEMOTED_ROLE = 'admin'`（`src/v2/identity.mjs`） |
+| D97 | **转让复用 `manage_admins_transfer`，不新增 `V2_OPERATIONS`** | `role-contract.mjs` 已有该 op（shop_owner=true / admin=false / editor=false），与 02-PRD 权限矩阵「转让店主：店主 是 / 管理员 否 / 编辑 否」完全一致；新增 op 会破坏 `test/v2-p0-01.js` 的矩阵列数断言（列数 == op 数） | `role-contract.mjs` 零改动；`src/api.mjs` 各 handler 内 `requireV2Operation('manage_admins_transfer')` |
+| D98 | **转让目标必须是本空间「既有成员」（admin/editor），店外账户须先经邀请入店** | 转让若允许任意账户，等于绕开邀请链凭空创建成员关系，会与 W02 邀请/席位语义冲突；要求既有成员使「谁进入空间」仍由邀请链单向决定 | `planOwnerTransferStart` 返回 `TRANSFER_TARGET_NOT_MEMBER`(422) |
+| D99 | **同一空间同时只允许一个 `pending` 转让** | 多个并发 pending 会让「谁是下一任店主」不确定，且接受第二个会把刚接任的店主再次降级，产生难以复原的连锁变更。显式 `TRANSFER_ALREADY_PENDING`(409) 而不是静默覆盖 | `planOwnerTransferStart`；`test/v2-p0-14.js` 第 2 项；联调 L8 |
+| D100 | **接受/拒绝为协议所需的「预路由」，与 D13 邀请接受同口径：自备 `findSession` → 账户 → `assertSameOrigin` → `assertCsrf`，按转让记录自身的 `tenant_id` 定位** | 目标账户的会话可能仍属于其个人空间（尚未切租户），若走统一主链会先被 `ctx.tenantId` 判成「他租户 404」，导致转让永远无法接受。这是**协议顺序问题**，不是省事；任何其它新增端点仍必须走统一主链 | `src/api.mjs` `dispatch` 前置分支 + `ownerTransferDecisionRoute`；`test/v2-p0-14.js` 第 4 项断言匿名 401 / 错凭证 403 / 非目标 403 |
+| D101 | **转让凭证 `randomBytes(24)`（192 位）明文只在 201 响应出现一次，落盘仅 `token_hash`（sha256）；`ownerTransferView` 永不回显 `token_hash`** | 与 W02 邀请凭证同一契约（明文一次性、只存哈希），避免凭证在列表/详情/审计中被二次读取；转让是权限边界变更，凭证泄漏等于可被抢走店主身份 | `makeOwnerTransfer`/`ownerTransferView`；`test/v2-p0-14.js` 第 1 项；联调 L21 遍历 `data.json` 断言明文 0 处 |
+| D102 | **新增 `owner_transfers` 一张表，不 bump `schema_version`（仍 1）；`history` 为 append-only 事件数组（`created`/`accepted`/`rejected`/`revoked`）** | 沿用 W04–W13 惯例：`store.normalize()` 对缺表补齐、无需版本迁移；审计链必须 append-only，禁止覆盖写最终态而不留过程 | `src/store.mjs` `TABLES`/`EMPTY_DATA()`；`test/v2-p0-14.js` 第 4 项断言落盘 `history` 为 `['created','accepted']` |
+
+| ID | 冲突 | 影响 | 处理 |
+|---|---|---|---|
+| X48 | `test/v2-p0-14.js` 第 7 项首跑失败：`storedB.v2_role` 为 `undefined`，期望 `'shop_owner'`（首跑 8/9） | 同一账户在**个人空间**与**店铺空间**各有一条成员记录（注册即建个人空间成员行，无 `v2_role`），`find(x => x.actor_id === b.account.id)` 命中了个人空间那条。若不辨明会误判为「接受后未把目标写成店主」的实现缺陷，进而去改接受事务 | **修测试断言（非实现缺陷）**：定位条件加 `&& x.tenant_id === owner.tenant.id`，并 `assert.ok(storedB && storedA)` 确保两行都取到。实现零改动、未删测试、未降关键断言；复跑 9/9、`EXIT=0` |
+| X49 | 仓库外联调首跑 18/24：`/readyz` 断言读 `json.ok`、5 项租户语境错误、跨租户「接受」期望 404 实得 403 | ① `/readyz` 实际返回 `{ status:'ready' }` 无 `ok` 字段；② 成员在他人店铺内操作必须显式带 `x-tenant-id`（`resolveContext` 仅允许切到本人已是成员的租户），否则语境是自己的空间；原脚本还把「个人空间」账户也升级成了店铺，导致该场景根本没被覆盖；③ 跨租户接受因是前置路由无法按 ctx 分租户，语义**与 D13 邀请接受一致**（`INVITATION_NOT_FOUND` 404 vs `INVITATION_IDENTITY_MISMATCH` 403）。若不辨明会误判三处实现缺陷 | **修检查口径（非实现缺陷）**：`status === 'ready'`；新增 `inA()` 注入 `x-tenant-id`；「个人空间」账户保持未升级并另加一家店铺账户做跨租户对照；跨租户接受断言改为 403 `TRANSFER_IDENTITY_MISMATCH` 并注明 `otr_` id 为 64 位随机（与邀请同熵）、真正凭证是 192 位 token。复跑 24/24、`EXIT=0`；脚本运行后删除、不入库 |
+
+**W14 追加待冻结/未验证**：W14 只补齐 W02-R2「店主转让只有规则拦截、没有端点」这一个缺口，**不解除任何阻塞项**。V01–V08/B01–B04 仍全未解除，`p0_exit_reachable:false` 不变；真实上线开关/灰度/生产监控/生产迁移与恢复演练（B04）、R12 八页面与 legacy 贯通（W11-R3）、独立多写进程/进程级崩溃恢复/多进程并发边界（W12-R2）、读屏器/真机/跨浏览器验证仍未解除或验证。**不得把「转让 API 可用」改写为「R02 全量验收」或「P0 出口可达」**；转让**不是**移除原店主、**不是**版本回滚、**不迁移**店铺资产；转让 UI 入口/通知/历史列表页因 02-PRD 未定义入口而**未做**（不编造交互）。

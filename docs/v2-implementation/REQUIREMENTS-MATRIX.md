@@ -9,7 +9,7 @@
 | R | 需求 | 状态 | 现有实现位置（真实调用链证据） | 验收用例 | 结果 |
 |---|---|---|---|---|---|
 | R01 | 游客会话与注册迁移 | **部分完成（W06 已建立独立 V2 游客会话/认领迁移/清理链，与 legacy 演示两套并存）** | `src/v2/guest-session.mjs`、`src/store.mjs` 3 张 `v2_guest_*` 表、`src/api.mjs` `/api/v2/guest/*`、`src/v2/error-contract.mjs` GUEST 19 码；`test/v2-p0-06.js` 15/15 + 518 项回归。**仍缺**：V04 保留期/限额/恢复手段冻结、真实定时清理、真实文件/权益迁移、前端演示接入（P0-10） | T01/T02 | **T01/T02 已实现且有验证证据（HTTP 级 + 领域级，模拟）**；R01 整体仍部分完成 |
-| R02 | 空间与三角色 | **部分完成（P0-01 子集已验收）** | `src/v2/role-contract.mjs`（三角色矩阵）、`src/v2/identity.mjs`（邀请/成员变更/撤权）、`src/api.mjs` requireAction 叠加层 + `requireV2Operation` + `/api/v2/{workspace,invitations,members}` 七个端点 + `resolveContext` stillMember 复核；`test/v2-p0-02.js` 12 项 + 467 项回归。凭证哈希落盘、过期/幂等/一邀请一账户/接受时复验权限、撤权即时撤销会话均有证据。**仍缺**：店主转让完整流程、demo 四角色仍为测试替身、席位上限待冻结 | T03/T04/T16 | 部分完成；T04/T16 HTTP 级通过，T03 邀请面通过；全站三角色收口未完 |
+| R02 | 空间与三角色 | **部分完成（P0-01 子集已验收；W14 补齐店主转让 API 全流程）** | `src/v2/role-contract.mjs`（三角色矩阵）、`src/v2/identity.mjs`（邀请/成员变更/撤权/**店主转让 7 个纯函数**）、`src/api.mjs` requireAction 叠加层 + `requireV2Operation` + `/api/v2/{workspace,invitations,members,workspace/owner-transfer}` 端点 + `resolveContext` stillMember 复核；`test/v2-p0-02.js` 12 项 + `test/v2-p0-14.js` 9 项 + 602 项回归。凭证哈希落盘、过期/幂等/一邀请一账户/接受时复验权限、撤权即时撤销会话、**转让需目标接受后角色互换（原店主降管理员、`owner_count` 恒 1）**均有证据。**仍缺**：转让 UI 入口与通知、demo 四角色仍为测试替身、席位上限待冻结 | T03/T04/T16 | 部分完成；T04/T16 HTTP 级通过，T03 邀请面通过；全站三角色收口未完 |
 | R03 | SPU/SKU 继承覆盖 | **部分完成（W03 已验收，两套模型并存）** | `src/v2/spu-sku.mjs`（三态/恢复继承/来源层级/固化快照）、`src/api.mjs` `/api/v2/catalog/*`、`src/store.mjs` 6 张新表；`test/v2-p0-03.js` T05 HTTP 全链 + 477 项回归。legacy 两条版本链保留且发布不触碰。**仍缺**：V2 与 legacy 商品模型统一（P0-09）、UI 展示（P0-10） | T05 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
 | R04 | 变更单/发布/恢复 | **部分完成（W03 已验收新四态链）** | `src/v2/change-order-v2.mjs`（四态/检查裁决/冲突差异/恢复计划）、`src/api.mjs` `/api/v2/catalog/change-orders/*`、`change_orders_v2`/`published_versions`/`catalog_events`；`test/v2-p0-03.js` T06 并发发布、幂等、恢复生成新版本、归档软删除。legacy E03 变更单保持 8 态未改写。**仍缺**：影响分析事件真实异步消费与重跑、解除归档端点、AI 检查真实接入 | T06 | **已实现且有验证证据（HTTP 级，W03）**；整体仍属部分完成 |
 | R05 | 素材与 AI 内容边界 | **部分完成（W05 已验收 V2 素材链；与 legacy 两套并存）** | `src/v2/source-assets.mjs`（来源类型×职责正交、六态上传、append-only 版本、引用依赖、AI 引用登记、归档）、`src/api.mjs` `/api/v2/assets/*`、`src/store.mjs` 4 张 `v2_*` 表、`src/v2/error-contract.mjs` ASSET 18 码；`test/v2-p0-05.js` 14/14 + 503 项回归。legacy `images.mjs`/`data.assets` 保持只读不改。**仍缺**：V2 与 legacy 素材模型统一（P0-09）、真实 OCR/视觉模型与病毒扫描、对象存储/CDN、上传上限冻结（V04）、AI 结果正式发布为商品内容的生产链 | T08 | **已实现且有验证证据（HTTP 级 + 领域级，模拟）**；整体仍属部分完成 |
@@ -206,3 +206,20 @@
 | 真实上线开关 / 生产监控 / 生产迁移 / 灰度 / 恢复演练（B04） | **状态不变：未授权、未执行** | `p0_exit_reachable:false` |
 
 **如实边界（W13，不得宣称已解决）**：① W13 只闭环 W03-R4 一个实现缺口，**不新增业务表**（复用 `published_versions` + `catalog_events`）、不改写 legacy、不触碰生产数据；② 解除归档沿用 `archive_assets` 权限，**未新增 `V2_OPERATIONS`**、未扩 `ERROR_CATALOG` 十三码；③ 未归档再次解除是明确 409 `VERSION_NOT_ARCHIVED`，**不静默成功**；④ 解除只清软删除标记，**不删除记录、不倒改历史时间、不改变历史任务绑定**；⑤ **不等于 R04 全量验收、不等于 R12 八页面完成、不等于 P0 出口可达**；⑥ 无浏览器界面改动（仅 `frontend/api.js` 封装），浏览器证据沿用 W12 的 74/74（产物未变）；⑦ 独立多写进程/进程级崩溃恢复/多进程并发边界仍未验证；⑧ 真实上线开关/生产监控/生产迁移/灰度/恢复演练仍属 B04 未授权；⑨ `package.json` 显式清单 **56 → 57**（新增 `test/v2-p0-13.js`），`schema_version` 仍 1。
+
+## W14 后的状态更新（W02-R2 店主转让完整流程）
+
+| 需求/待办 | 状态 | 证据 |
+|---|---|---|
+| **W02-R2 店主转让完整流程** | **未实现 → 已实现（本地，未提交待授权）** | `POST /api/v2/workspace/owner-transfer` 发起（`manage_admins_transfer`：店主允许、管理员/编辑 403、个人空间 409、自己 422、店外账户 422、同空间仅一个 pending）；`GET` 查询；`POST …/:id/revoke` 撤销；`POST …/:id/accept|reject` 目标处置（前置路由，自备会话+同源+CSRF）；`test/v2-p0-14.js` **9/9**；独立真实 HTTP 联调 **24/24** |
+| R02「至少一名店主」 | **两侧均成立**：① 移除最后一名店主沿用 W02 `MEMBER_LAST_OWNER` 409；② 转让时目标升店主 + 原店主降 `admin`，`owner_count` 恒为 1 | 测试断言 `owner_count === 1` 且成员行 `B=shop_owner/owner`、`A=admin/reviewer`；落盘复核 |
+| R02「转让需目标接受成功后再撤旧店主权限」 | **已实现且顺序正确**：接受前原店主权限不变（拒绝/撤销路径断言原店主仍为 `shop_owner`）；接受后原店主**即时**失去店主专属权限（403 `details.v2_role:'admin'`，无需重新登录） | `test/v2-p0-14.js` 第 3/4 项；联调 L13–L17 |
+| 权限矩阵「转让店主：店主 是 / 管理员 否 / 编辑 否」 | **一致**：复用 `manage_admins_transfer`，**未新增 `V2_OPERATIONS`**（保持 `test/v2-p0-01.js` 矩阵列数断言） | `src/v2/role-contract.mjs` 未改动；`test/v2-p0-14.js` 领域与 HTTP 负例 |
+| R10 统一错误体 / `ERROR_CATALOG` 十三码键集合 | **不变**：11 个新码只进 `IDENTITY_ERROR_CATALOG`，`lookupErrorCode` 自动覆盖 | `test/v2-p0-14.js` 断言 `ERROR_CATALOG` 长度 13 且不含转让码 |
+| 凭证不落盘 | **成立**：明文 token 只在 201 响应出现一次，落盘仅 `token_hash`（sha256，`randomBytes(24)`）；列表/详情视图不返回 `token_hash` | 测试与联调均遍历 `data.json` 断言明文 0 处 |
+| R12 八页面 / legacy 前端贯通（W11-R3） | **状态不变**：仍只在契约面板登记、内容详情/编辑 `deferred` | 不宣称 R12 完成 |
+| 转让 UI 入口 / 站内通知 / 转让历史列表页 | **未做**：02-PRD 未定义入口，不编造交互；`frontend/api.js` 只加 5 个封装 | BLOCKERS W14-R1/R2 |
+| 独立多写进程 / 进程级崩溃恢复 / 多进程并发（W12-R2） | **状态不变：仍未验证** | 一次性全量是单进程 `--test-concurrency=4` |
+| 真实上线开关 / 生产监控 / 生产迁移 / 灰度 / 恢复演练（B04） | **状态不变：未授权、未执行** | `p0_exit_reachable:false` |
+
+**如实边界（W14，不得宣称已解决）**：① W14 只闭环 W02-R2 一个实现缺口，新增 `owner_transfers` **一张表**且**不 bump `schema_version`**（仍 1，靠 `normalize()` 缺表补齐）、不改写 legacy、不触碰 `runtime/data.json`；② 复用 `manage_admins_transfer`、**未新增 `V2_OPERATIONS`**、未扩 `ERROR_CATALOG` 十三码；③ **转让 ≠ 移除原店主**：原店主降为 `admin`，保留成员身份与店铺访问，资产/任务归属不变；④ **转让 ≠ 版本回滚**，不删改任何历史；⑤ 接受/拒绝为协议所需预路由（目标会话可能仍在个人空间），与 D13 邀请接受同口径，**不是可复制的通用鉴权旁路**；⑥ **零 UI 改动，未做浏览器走查**；⑦ 独立多写进程/进程级崩溃恢复/多进程并发边界仍未验证；⑧ 真实上线开关/生产监控/生产迁移/灰度/恢复演练仍属 B04 未授权；⑨ `package.json` 显式清单 **57 → 58**（新增 `test/v2-p0-14.js`）；⑩ **不等于 R02 全量验收，不等于 P0 出口可达**。

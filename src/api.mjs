@@ -16,6 +16,9 @@ import {
   workspaceTypeOf, resolveV2Role, principalOf, checkAccountPrincipal,
   makeInvitation, invitationStatus, invitationView, validateInvitationCreate,
   planInvitationAccept, planV2MemberChange, revokeSessionsForMember, v2OperationForAction,
+  OWNER_TRANSFER_DEFAULT_TTL_MS, OWNER_TRANSFER_MIN_TTL_MS, OWNER_TRANSFER_DEMOTED_ROLE,
+  makeOwnerTransfer, ownerTransferStatus, ownerTransferView,
+  planOwnerTransferStart, planOwnerTransferAccept, planOwnerTransferReject, planOwnerTransferRevoke,
 } from './v2/identity.mjs';
 import {
   INHERITABLE_FIELDS, HASH_ALGORITHM, catalogHash,
@@ -666,6 +669,14 @@ export function createApi({
       requireMethod(method, ['POST']);
       return acceptInvitationRoute(req, rest[2], send);
     }
+    // V2-W14：店主转让的接受/拒绝同样必须前置——目标账户的会话可能仍属于其个人空间，
+    // 需按转让记录自身的 tenant 定位（对称 D13 的邀请接受）。自备 会话 → 账户 → 同源 → CSRF 校验，
+    // 不使用 demo 身份，也不是可复制的通用鉴权旁路：任何其它新增端点仍走统一主链。
+    if (rest.length === 5 && rest[0] === 'v2' && rest[1] === 'workspace' && rest[2] === 'owner-transfer'
+        && (rest[4] === 'accept' || rest[4] === 'reject')) {
+      requireMethod(method, ['POST']);
+      return ownerTransferDecisionRoute(req, rest[3], rest[4], send);
+    }
     // V2-W06 / R01：游客会话端点无需注册即可调用，故前置到 resolveContext 之前。
     // 与 D13/X05 同口径：这不是可复制的鉴权旁路——不使用 demo 身份、不解析会话，
     // 自备 assertSameOrigin + 凭证哈希校验（明文凭证走 X-Guest-Token 头，绝不落盘）。
@@ -752,6 +763,20 @@ export function createApi({
         return listV2MembersRoute(ctx, send);
       }
       if (rest.length === 3 && method === 'DELETE') return removeV2MemberRoute(ctx, rest[2], send);
+      throw new ApiError(404, 'NOT_FOUND', '接口不存在');
+    }
+    // V2-W14：店主转让的发起 / 查询 / 撤销走统一主链（接受、拒绝已在 dispatch 顶部前置）。
+    // 写权限由端点内 requireV2Operation('manage_admins_transfer') 收紧到店主，不复制前置旁路。
+    if (resource === 'v2' && rest[1] === 'workspace' && rest[2] === 'owner-transfer') {
+      if (rest.length === 3) {
+        if (method === 'POST') return startOwnerTransferRoute(ctx, req, send);
+        requireMethod(method, ['GET', 'HEAD', 'POST']);
+        return listOwnerTransferRoute(ctx, send);
+      }
+      if (rest.length === 5 && rest[4] === 'revoke') {
+        requireMethod(method, ['POST']);
+        return revokeOwnerTransferRoute(ctx, rest[3], send);
+      }
       throw new ApiError(404, 'NOT_FOUND', '接口不存在');
     }
     // V2-W03：商品档案（SPU/SKU 继承覆盖、四态变更单、发布、恢复、固化快照）。
@@ -6801,6 +6826,165 @@ export function createApi({
       delete data.members[target.id];
       const revokedSessions = revokeSessionsForMember(data, ctx.tenantId, actorId, new Date(clock()));
       return { removed: actorId, revoked_sessions: revokedSessions, assets_retained: true };
+    });
+    send(200, result);
+  }
+
+  // ---------- V2-W14 / W02-R2：店主转让完整流程 ----------
+  // PRD R02「至少一名店主，转让需目标接受成功后再撤旧店主权限」。
+  // 发起/查询/撤销走统一主链；接受/拒绝在 dispatch 顶部前置（目标会话可能仍在个人空间）。
+
+  /** 店主发起转让：只有店铺空间店主可发起；目标必须是本空间既有 admin/editor 成员。 */
+  async function startOwnerTransferRoute(ctx, req, send) {
+    const principal = requireSession(ctx);
+    await requireV2Operation(ctx, 'manage_admins_transfer');
+    const body = await readJson(req);
+    const targetAccountId = String(body.target_account_id ?? body.account_id ?? '').trim();
+    const requestedTtl = Number(body.ttl_ms ?? OWNER_TRANSFER_DEFAULT_TTL_MS);
+    const ttlMs = Math.min(
+      Math.max(Number.isInteger(requestedTtl) ? requestedTtl : OWNER_TRANSFER_DEFAULT_TTL_MS, OWNER_TRANSFER_MIN_TTL_MS),
+      OWNER_TRANSFER_DEFAULT_TTL_MS,
+    );
+    const created = await store.mutate(data => {
+      const tenant = data.tenants?.[ctx.tenantId] ?? null;
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === principal) ?? null;
+      const now = new Date(clock());
+      const pending = Object.values(data.owner_transfers ?? {}).find(item =>
+        item.tenant_id === ctx.tenantId && ownerTransferStatus(item, now) === 'pending') ?? null;
+      const plan = planOwnerTransferStart({
+        workspaceType: workspaceTypeOf(tenant),
+        actorV2Role: resolveV2Role(me) ?? normalizeV2Role(me?.role),
+        actorAccountId: principal, targetAccountId,
+        members, pendingTransfer: pending, at: now,
+      });
+      if (!plan.ok) throw v2Fail(plan.code, plan.message, plan.decision ?? undefined);
+      if (!data.owner_transfers) data.owner_transfers = {};
+      const { record, token } = makeOwnerTransfer({
+        tenantId: ctx.tenantId, fromAccount: principal, toAccount: targetAccountId,
+        at: clock(), ttlMs,
+      });
+      data.owner_transfers[record.id] = record;
+      return { record, token };
+    });
+    // 明文凭证只在创建响应中出现一次；查询/视图永远不返回。
+    send(201, {
+      transfer: ownerTransferView(created.record, new Date(clock())),
+      token: created.token,
+      note: '凭证仅本次返回；目标账户本人登录后凭此凭证接受，接受前原店主权限不变。',
+    });
+  }
+
+  async function listOwnerTransferRoute(ctx, send) {
+    requireSession(ctx);
+    await requireV2Operation(ctx, 'manage_admins_transfer');
+    const rows = await store.read(data => Object.values(data.owner_transfers ?? {})
+      .filter(item => item.tenant_id === ctx.tenantId)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map(item => ownerTransferView(item, new Date(clock()))));
+    send(200, { tenant_id: ctx.tenantId, transfers: rows });
+  }
+
+  /** 发起转让的店主撤销该转让；已接受/已拒绝不可撤销，重复撤销幂等。 */
+  async function revokeOwnerTransferRoute(ctx, transferId, send) {
+    const principal = requireSession(ctx);
+    const result = await store.mutate(data => {
+      const transfer = data.owner_transfers?.[transferId] ?? null;
+      if (!transfer || transfer.tenant_id !== ctx.tenantId) {
+        throw v2Fail('TRANSFER_NOT_FOUND', '转让不存在');
+      }
+      const members = tenantMembers(data, ctx.tenantId);
+      const me = members.find(item => item.actor_id === principal) ?? null;
+      const plan = planOwnerTransferRevoke({
+        transfer, actorV2Role: resolveV2Role(me) ?? normalizeV2Role(me?.role),
+        actorAccountId: principal, at: new Date(clock()),
+      });
+      if (!plan.ok) throw v2Fail(plan.code, plan.message, plan.decision ?? undefined);
+      if (!plan.idempotent) {
+        transfer.status = 'revoked';
+        transfer.revoked_at = plan.at;
+        if (!Array.isArray(transfer.history)) transfer.history = [];
+        transfer.history.push({ event: 'revoked', at: plan.at, by: principal });
+      }
+      return { transfer: ownerTransferView(transfer, new Date(clock())), idempotent: plan.idempotent };
+    });
+    send(200, result);
+  }
+
+  /**
+   * 接受 / 拒绝转让。前置路由：目标账户的会话可能仍属于其个人空间，故按转让记录的 tenant 定位，
+   * 自备 findSession + account + assertSameOrigin + assertCsrf（对称 acceptInvitationRoute，D13）。
+   * 接受在同一 store.mutate 内原子完成「目标升店主 + 原店主降管理员 + 状态与 append-only history」。
+   */
+  async function ownerTransferDecisionRoute(req, transferId, action, send) {
+    const cookies = parseCookies(req.headers.cookie);
+    const sessionToken = cookies[SESSION_COOKIE];
+    const session = sessionToken
+      ? await store.read(data => findSession(data, sessionToken, new Date(clock())))
+      : null;
+    if (!session) throw new ApiError(401, 'UNAUTHENTICATED', '请先登录后再处理店主转让');
+    const account = await store.read(data => data.accounts?.[session.account_id] ?? null);
+    if (!account || account.status !== 'active') {
+      throw new ApiError(401, 'ACCOUNT_DISABLED', '账户不可用，请重新登录');
+    }
+    assertSameOrigin(req);
+    assertCsrf(req, { mode: 'session', csrf: session.csrf_token });
+    const body = await readJson(req);
+    const credential = typeof body.token === 'string' ? body.token : '';
+    const result = await store.mutate(data => {
+      const transfer = data.owner_transfers?.[transferId] ?? null;
+      if (!transfer) throw v2Fail('TRANSFER_NOT_FOUND', '转让不存在或已失效');
+      const members = tenantMembers(data, transfer.tenant_id);
+      const now = new Date(clock());
+      if (action === 'accept') {
+        const plan = planOwnerTransferAccept({ transfer, account, token: credential, members, at: now });
+        if (!plan.ok) throw v2Fail(plan.code, plan.message);
+        if (plan.idempotent) {
+          return {
+            tenant_id: transfer.tenant_id,
+            transfer: ownerTransferView(transfer, new Date(clock())),
+            idempotent: true,
+            previous_owner_role: transfer.demoted_role ?? OWNER_TRANSFER_DEMOTED_ROLE,
+          };
+        }
+        const from = members.find(item => item.id === plan.from_member_id) ?? null;
+        const target = members.find(item => item.id === plan.target_member_id) ?? null;
+        if (!from || !target) throw v2Fail('TRANSFER_STALE', '成员关系已变化，请重新发起转让');
+        // 目标升店主、原店主降管理员：保持「至少一名店主」，不删除成员、不迁移店铺资产。
+        target.v2_role = 'shop_owner';
+        target.role = V2_ROLE_TO_LEGACY.shop_owner;
+        target.updated_at = plan.at;
+        from.v2_role = OWNER_TRANSFER_DEMOTED_ROLE;
+        from.role = V2_ROLE_TO_LEGACY[OWNER_TRANSFER_DEMOTED_ROLE] ?? 'reviewer';
+        from.updated_at = plan.at;
+        transfer.status = 'accepted';
+        transfer.accepted_at = plan.at;
+        if (!Array.isArray(transfer.history)) transfer.history = [];
+        transfer.history.push({ event: 'accepted', at: plan.at, by: transfer.to_account });
+        const owners = tenantMembers(data, transfer.tenant_id).filter(item => resolveV2Role(item) === 'shop_owner');
+        return {
+          tenant_id: transfer.tenant_id,
+          transfer: ownerTransferView(transfer, new Date(clock())),
+          idempotent: false,
+          new_owner: transfer.to_account,
+          previous_owner_role: OWNER_TRANSFER_DEMOTED_ROLE,
+          owner_count: owners.length,
+          note: '已转让店主：目标成为店主，原店主降为管理员，其店主专属权限即时失效；店铺资产与任务归属不变。',
+        };
+      }
+      const plan = planOwnerTransferReject({ transfer, account, at: now });
+      if (!plan.ok) throw v2Fail(plan.code, plan.message);
+      if (!plan.idempotent) {
+        transfer.status = 'rejected';
+        transfer.rejected_at = plan.at;
+        if (!Array.isArray(transfer.history)) transfer.history = [];
+        transfer.history.push({ event: 'rejected', at: plan.at, by: transfer.to_account });
+      }
+      return {
+        tenant_id: transfer.tenant_id,
+        transfer: ownerTransferView(transfer, new Date(clock())),
+        idempotent: plan.idempotent,
+      };
     });
     send(200, result);
   }

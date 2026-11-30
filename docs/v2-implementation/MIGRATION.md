@@ -161,6 +161,17 @@ QTB_DATA_DIR=runtime/v2-migration-rehearsal node scripts/v2-migrate.mjs --rollba
 - **与 legacy 的边界**：W13 不碰 legacy 表、不做 V2↔legacy 映射、不写业务表；`W03-R1`（双模型统一映射）仍属 P0-09 生产迁移范围（未授权）。
 - **未执行项不变**：生产数据迁移/删除/重写、真实灰度读新库与双读比较、生产备份与恢复演练、归档保留期与到期物理销毁、V2 与 legacy 统一映射写入业务表均属 **B04 / V04 未授权项**。W13 的解除归档**不得**冒充「生产数据恢复演练」——它只翻转三个软删除字段。
 
+## W14（2026-11-30，W02-R2 店主转让完整流程）
+
+- **表结构增量（1 张表，不 bump `schema_version`）**：`store.mjs` 的 `TABLES` 与 `EMPTY_DATA()` 新增 `owner_transfers`（对象字典，键为 `otr_…`）。按 W04–W13 惯例，`store.normalize()` 对缺表自动补齐，**`schema_version` 仍为 1**；旧数据文件（无该表）加载后自动获得空字典，无需迁移脚本、无需停机。
+- **行结构**：`{ id, tenant_id, from_account, to_account, token_hash(64, sha256), status('pending'|'accepted'|'rejected'|'revoked'), created_at, expires_at, accepted_at|null, rejected_at|null, revoked_at|null, demoted_role('admin'), history[] }`，`history` 元素为 `{ event, at, by }`，事件为 `created`/`accepted`/`rejected`/`revoked`。**`history` 为 append-only**，不得覆盖写最终态而不留过程。
+- **敏感字段**：只存 `token_hash`，**不存明文凭证**（明文只在 201 响应出现一次）。列表与详情视图经 `ownerTransferView` 输出，**永不回显 `token_hash`**；审计/导出若读取该表，必须沿用视图口径。
+- **零数据变更（生产语义）**：W14 不改写 legacy 表、不写 W01–W13 业务表、不迁移店铺资产或任务归属；接受转让只更新 `members` 中**两条**成员行的 `v2_role`/`role`/`updated_at`（目标升 `shop_owner`、原店主降 `admin`），并写一条转让记录状态与 `history`。全量测试与联调均使用 `os.tmpdir()` 下的独立临时 `storeDir`，仓库内 `runtime/data.json` 未被触碰。
+- **兼容性**：11 个新错误码登记进 `IDENTITY_ERROR_CATALOG` 并经 `lookupErrorCode` 合并解析，**`ERROR_CATALOG` R10 十三码键集合未变** → 既有调用方错误码解析不受影响。`POST/GET /api/v2/workspace/owner-transfer` 与 `/:id/{accept,reject,revoke}` 是**新增路径**，不改变既有 members/invitations/workspace 端点行为；原「直接把成员写成 `shop_owner` 一律 409 `TRANSFER_REQUIRES_ACCEPTANCE`」的拦截**保持不变**（转让必须走新端点），因此旧调用方不会因升级而获得新权限。
+- **回退步骤**：W14 改动可纯代码回退（移除 4 个 handler 与前置路由分支、移除 7 个纯函数与 3 个常量、移除 11 个错误码、`package.json` 清单 58→57、删除 `test/v2-p0-14.js`）。**已发生的转让不能靠回退代码自动还原**：若某空间已完成转让，回退后成员行仍停在「新店主 / 原店主=admin」——这是**已生效的真实权限变更**，语义仍自洽（空间仍有恰一名店主），不需要也不得自动改写成员角色。若业务上需还原，必须由现任店主**再发起一次反向转让**（同一端点、同一凭证/接受流程），而不是改数据文件。`owner_transfers` 表可保留（回退后成为无写入路径的历史表，不影响既有逻辑）。
+- **与 legacy 的边界**：`role` 字段同步写四角色兼容值（`shop_owner→owner`、`admin→reviewer`），供 legacy 路径继续读取，但**不改变** legacy `/api/members` 的四角色判定逻辑；全站三角色收口仍属 W02-R3 / P0-10。
+- **未执行项不变**：生产数据迁移/删除/重写、真实灰度切换、生产备份与恢复演练、多店主场景下的数据模型调整、转让通知投递均属 **B04 / 未冻结 V/A 未授权项**。W14 **不得**冒充「生产权限迁移演练」。
+
 ## 兼容与回退约束
 - 旧额度单位保持可解释；兑换规则未确认时保留兼容账目，不臆造兑换。
 - 切换后有新写入时，回滚必须保留增量资产与财务记录。

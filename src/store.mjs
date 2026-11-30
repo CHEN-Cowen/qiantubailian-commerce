@@ -48,6 +48,8 @@ const TABLES = Object.freeze([
   'visual_profiles',
   // V2-W02：店铺邀请（凭证只存哈希，绑定目标邮箱/角色/过期；旧数据缺表按空表迁移）
   'invitations',
+  // V2-W14：店主转让（目标接受后升店主、原店主降管理员；凭证只存哈希，append-only history）
+  'owner_transfers',
   // V2-W03：商品档案（SPU/SKU 继承覆盖、固化有效值快照、四态变更单、已发布版本、审计与影响事件）
   // 与 legacy truth_versions/sku_profiles/change_orders 并存，不改写历史任务依据。
   'spu_versions', 'sku_overrides', 'sku_effective_snapshots',
@@ -104,6 +106,7 @@ const EMPTY_DATA = () => ({
   revision_plans: {},
   visual_profiles: {},
   invitations: {},
+  owner_transfers: {},
   spu_versions: {}, sku_overrides: {}, sku_effective_snapshots: {},
   change_orders_v2: {}, published_versions: {}, catalog_events: {},
   v2_ledger_accounts: {}, v2_ledger_lots: {}, v2_ledger_entries: {}, v2_ledger_reservations: {},

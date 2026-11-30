@@ -384,6 +384,12 @@ export const api = {
   listV2Members: () => call('/api/v2/members'),
   upsertV2Member: body => call('/api/v2/members', { method: 'POST', json: body }),
   removeV2Member: accountId => call(`/api/v2/members/${encodeURIComponent(accountId)}`, { method: 'DELETE' }),
+  // W14 / W02-R2：店主转让（发起/查询/撤销走登录会话；接受/拒绝由目标账户本人调用）
+  startOwnerTransfer: body => call('/api/v2/workspace/owner-transfer', { method: 'POST', json: body }),
+  listOwnerTransfers: () => call('/api/v2/workspace/owner-transfer'),
+  revokeOwnerTransfer: transferId => call(`/api/v2/workspace/owner-transfer/${encodeURIComponent(transferId)}/revoke`, { method: 'POST', json: {} }),
+  acceptOwnerTransfer: (transferId, token) => call(`/api/v2/workspace/owner-transfer/${encodeURIComponent(transferId)}/accept`, { method: 'POST', json: { token } }),
+  rejectOwnerTransfer: (transferId, token) => call(`/api/v2/workspace/owner-transfer/${encodeURIComponent(transferId)}/reject`, { method: 'POST', json: { token } }),
   // V2-W03：SPU/SKU 商品档案、四态变更单、发布与恢复。凭证与 CSRF 由 call 统一处理。
   v2CatalogState: projectId => call(`/api/v2/catalog/projects/${encodeURIComponent(projectId)}/state`),
   v2BootstrapCatalog: (projectId, body) => call(

@@ -344,3 +344,51 @@ node --test --test-concurrency=4 test/index.js test/ui-contract.js test/m03.js \
 - V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
 
 **W13 不宣称**：不宣称 W03-R4 之外任何阻塞项解除；不宣称版本「可回滚」为业务语义（新版本只是新草稿发布，不是原地回滚）；不宣称 V2 与 legacy 语义统一；不宣称可生产上线。
+
+## W14 验证（W02-R2 店主转让完整流程；2026-11-30 16:25，本地未提交）
+
+**验证层次**：① 新增确定性验收测试（领域纯函数 + 真实 HTTP 集成，临时 `storeDir`）；② 一次性全量回归（58 文件）；③ **仓库外独立真实 HTTP 联调**（真实 TCP 端口 + 真实 Cookie/CSRF + 独立临时 storeDir，与测试文件互为旁证，防「测试自证」）。
+
+### 1. 新增验收测试 `test/v2-p0-14.js`（9 项，9/9 pass，EXIT=0）
+
+| # | 覆盖面 | 关键断言 |
+|---|---|---|
+| 1 | 凭证与状态机（领域） | `token_hash` 64 位且 ≠ 明文、等于 `sha256(token)`；`status:'pending'`、`demoted_role:'admin'`、`history` 为 `['created']`；`ownerTransferStatus` 六态穷举（`accepted` 优先于过期）；`ownerTransferView` 序列化后**不含** `token_hash` 与明文；同参数两次生成不同凭证 |
+| 2 | 发起裁决（领域） | 目标可为 admin/editor；`personal`/`unknown` 空间 → `WORKSPACE_NOT_SHOP`；admin/editor 发起 → `MEMBER_MANAGE_FORBIDDEN`；自己 → `TRANSFER_SELF_FORBIDDEN`；非成员 → `TRANSFER_TARGET_NOT_MEMBER`；已有 pending → `TRANSFER_ALREADY_PENDING` |
+| 3 | 接受裁决（领域） | 错凭证 → `TRANSFER_INVALID_TOKEN`；非目标 → `TRANSFER_IDENTITY_MISMATCH`；过期 → `TRANSFER_EXPIRED`；已拒绝/已撤销 → 各自码；重复接受幂等；`TRANSFER_STALE`（成员已变化）；目标已是店主 → 明确拒绝而非静默 |
+| 4 | 拒绝与撤销裁决（领域） | 仅目标可拒绝、仅店主可撤销；非 pending 状态 → `TRANSFER_NOT_PENDING`；重复操作幂等 |
+| 5 | 错误码契约 | `IDENTITY_ERROR_CATALOG` 含 11 码且各有 `status`/`action`/`retryable`；`lookupErrorCode` 可解析；**`Object.keys(ERROR_CATALOG).length === 13`** 且转让码均不在其中（R10 十三码未被污染） |
+| 6 | 发起（HTTP） | 个人空间 409 `WORKSPACE_NOT_SHOP`→自己 422→非成员 422→管理员 403（`details.operation:'manage_admins_transfer'`）→匿名 401→成功 201（`transfer.status:'pending'`、`token` 一次性）→第二个 pending 409→列表不泄漏凭证→**落盘无明文**、`schema_version:1`、`history:['created']` |
+| 7 | 接受（HTTP） | 非目标 403→错凭证 403→匿名 401→成功 200（`new_owner`、`previous_owner_role:'admin'`、`owner_count:1`）→重复接受幂等→角色互换落盘（`B=shop_owner/owner`、`A=admin/reviewer`、店主恰 1 名）→**原店主降级后店主专属端点实时 403（`details.v2_role:'admin'`）**→落盘 `history:['created','accepted']` |
+| 8 | 拒绝/撤销 + 跨租户（HTTP） | 拒绝后原店主仍为店主、再接受 410 `TRANSFER_REJECTED`；撤销后接受 410 `TRANSFER_REVOKED`；跨租户列表不可见、跨租户撤销 404 `TRANSFER_NOT_FOUND` |
+| 9 | 过期（HTTP，注入 clock） | 超过 TTL 后接受 → 410 `TRANSFER_EXPIRED`，原店主角色不变 |
+
+**首跑 8/9 的唯一失败已定性为测试断言错误（DECISIONS X48）**：第 7 项按 `actor_id` 查成员命中了同账户的**个人空间**成员行（无 `v2_role`）。定位条件补 `tenant_id` 后 9/9；**实现零改动、未删测试、未降关键断言**。
+
+### 2. 一次性全量回归（58 文件）
+
+```
+FILE_COUNT=58
+PIPE_EXIT=0  DURATION=248s  duration_ms=247664.52
+# tests 602   # pass 601   # fail 0   # cancelled 0   # skipped 1   # todo 0
+NOT_OK=0     HOOK_FAILED=0
+```
+命令：托管 Node `22.22.2-6` + `--test --test-concurrency=4` + `package.json` 清单 58 文件 + 内联 `CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=1000000` + `timeout 900`，日志 `/tmp/w14-full.log`。
+对照 W13（57 文件 / 593 项 / 592 pass / 1 skipped）：**+1 文件 +9 项、pass +9、fail 0、零退化**；唯一 skipped 与 W01–W13 同一项，非新增跳过。
+
+### 3. 仓库外独立真实 HTTP 联调（24/24，EXIT=0）
+
+证据：`outputs/w14-validation/live-check.json`（24 项逐条明细 + 边界声明）；脚本一次性、运行后删除、不入库。
+
+覆盖：`/readyz` 就绪；匿名/自己/店外账户/管理员/个人空间 5 种发起拒绝；201 发起且明文只出现一次；同空间第二 pending 409；列表不泄漏；非目标 403、错凭证 403、匿名 401；接受后角色互换 + `owner_count:1` + 幂等；新店主可读成员；**原店主降级后店主专属端点即时 403**；原店主仍可管成员（admin 权限保留）；拒绝→再接受 410；撤销→再接受 410；跨租户列表 0 条 / 撤销 404 / 接受 403；落盘明文 0 处泄漏 + `schema_version:1` + `history:['created','accepted']` + 成员行角色。
+
+**首跑 18/24，6 项失败全部为联调脚本自身口径错误（DECISIONS X49），实现零缺陷**：`/readyz` 读错字段（实际 `status:'ready'`）；5 项未按 `x-tenant-id` 切租户（成员在他人店铺内操作必须显式切换，且原脚本把「个人空间」账户也升级成了店铺导致该场景未被覆盖）；跨租户「接受」期望 404 实得 403——该语义**与 D13 邀请接受一致**（前置路由无法按 `ctx.tenantId` 分租户，`INVITATION_NOT_FOUND` 404 vs `INVITATION_IDENTITY_MISMATCH` 403；`otr_` id 为 64 位随机、真正凭证是 192 位 token）。修脚本后 24/24。
+
+### W14 未验证（如实）
+- **无浏览器走查**：W14 未改任何页面模板/样式（`frontend/api.js` 只加 5 个 API 封装），02-PRD 未定义转让 UI 入口位置，**不做也不宣称**做过渲染/交互/可访问性走查。
+- **无转让 UI 交互验收**：能力目前只能 API 调用，界面上无可点入口；无站内/邮件通知（W14-R1）。
+- **无转让历史列表页/批量操作**（W14-R2）；**多店主并发转让、主动「放弃店主」语义未实现**（W14-R3）。
+- 沿用 W12/W13 全部未验证项：独立多写进程、进程级崩溃恢复、多进程事务并发边界（W12-R2）；读屏器实测/真机触摸/跨浏览器验证；真实上线开关/灰度/生产监控/生产迁移/恢复演练（B04）。
+- V01–V08/B01–B04 全未解除，`p0_exit_reachable:false` 不变。
+
+**W14 不宣称**：不宣称 W02-R2 之外任何阻塞项解除；不宣称 R02 全量验收；不宣称转让 = 移除原店主或版本回滚（原店主降 `admin`、资产与任务归属不变）；不宣称 V2 与 legacy 语义统一；不宣称可生产上线。
